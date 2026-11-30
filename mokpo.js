@@ -1,0 +1,741 @@
+/* ════════════════════════════════════════════════════════════
+   목포 출항 전 점검 등록
+   - 현장업무 지정표(근무형태별 선박) + 월별 근무편성표(엑셀 업로드)
+   - KOMSA 운항정보(Supabase 함수 mokpo-voyages)로 실제 선박·통제 여부 매칭
+   - 체크한 항목은 이 컴퓨터에 저장된 이름으로 기록 → 개인·선박 집계 자동 계산
+   ════════════════════════════════════════════════════════════ */
+(function(){
+'use strict';
+
+var FN_URL = SB_URL + '/functions/v1/mokpo-voyages';
+var FAST_SHIPS = ['썬라이즈','뉴엔젤','뉴돌핀','뉴퀸'];   /* 초쾌속선 순환 선박 */
+var DOW = ['일','월','화','수','목','금','토'];
+var LS_ME = 'mokpo_my_name';
+var LS_PLAN = 'mokpo_plan_cache';
+
+var DEFAULT_PLAN_TEXT = [
+'# 운항관리센터 현장업무 지정표 (동절기 · 2026.12.1.)',
+'# [근무명 | 출근시간 | 근무표 칸 | 요일]  다음 줄부터  시간 | 장소 | 선명 | 조건',
+'# 근무표 칸: A, B, C, D, D1, E, 정상, 연장A, 연장B1, 연장B2   /  조건: 월~금, 토·일, 익일',
+'# 초쾌속선 = 썬라이즈·뉴엔젤·뉴돌핀·뉴퀸 중 그 시간·항로에 운항하는 선박으로 자동 표시',
+'',
+'[조출 A/C | 04:30 / 05:00 | A, C]',
+'05:30 | 5호물양장 | 천사1호',
+'05:40 | 5호물양장 | 천사3호',
+'06:00 | 5호잔교 | 퍼스트엔젤',
+'07:00 | 4호물양장 | 우도랜드1',
+'07:50 | 1/2호잔교 | 초쾌속선',
+'08:30 | 5호물양장 | 섬사랑10호(13호) | 월~금',
+'',
+'[조출 B | 05:00 | B]',
+'06:30 | 송공 | 뉴드림',
+'06:50 | 송공 | 슬로시티5',
+'08:35 | 북항 | 도초카훼리',
+'10:40 | 가룡 | 슬로시티6',
+'',
+'[조출 D | 05:30 | D | 월~금]',
+'07:00 | 우수영 | 해진고속카페리',
+'10:30 | 4호물양장 | 우도랜드1',
+'12:30 | 1/2호잔교 | 초쾌속선',
+'14:00 | 5호잔교 | 퍼스트엔젤',
+'',
+'[조출 D1 | 08:00 | D1 | 토·일]',
+'08:30 | 5호물양장 | 섬사랑10호(13호)',
+'10:30 | 4호물양장 | 우도랜드1',
+'12:30 | 1/2호잔교 | 초쾌속선',
+'14:00 | 5호잔교 | 퍼스트엔젤',
+'',
+'[조출 E | 07:00 | E]',
+'08:30 | 국제터미널 | 퀸제누비아2',
+'10:30 | 5호물양장 | 천사3호',
+'13:30 | 4호물양장 | 우도랜드1',
+'',
+'[정상 | 09:00 | 정상]',
+'12:00 | 5호물양장 | 천사1호',
+'14:00 | 1/2호잔교 | 뉴퀸',
+'15:10 | 5호물양장 | 천사3호',
+'17:30 | 5호물양장 | 천사1호',
+'',
+'[연장 A | 10:00 | 연장A]',
+'11:50 | 4호물양장 | 섬사랑6호',
+'14:00 | 국제터미널 | 퀸메리',
+'15:30 | 1/2호잔교 | 초쾌속선',
+'16:00 | 4호물양장 | 우도랜드1',
+'',
+'[연장 B | 16:15 / 18:30 | 연장B1, 연장B2]',
+'01:00 | 국제터미널 | 퀸제누비아 | 익일'
+].join('\n');
+
+/* ── 상태 ── */
+var S = {
+  date: startOfDay(new Date()),
+  tab: 'reg',
+  planText: '',
+  plan: [],
+  roster: {},        /* 'YYYY_MM' → payload | null */
+  voy: {},           /* 'YYYYMMDD' → {items, fetchedAt} | {error} */
+  recs: {},          /* 'YYYYMMDD' → {rowId: payload} */
+  month: {},         /* 'YYYYMM' → {rowKey: payload} (집계용) */
+  open: {},          /* 펼친 근무형태 */
+  rowIndex: {},
+  me: localStorage.getItem(LS_ME) || '',
+  loading: false
+};
+
+/* ── 유틸 ── */
+function pad(n){ return (n<10?'0':'')+n; }
+function startOfDay(d){ return new Date(d.getFullYear(), d.getMonth(), d.getDate()); }
+function addDays(d,n){ var x=new Date(d); x.setDate(x.getDate()+n); return startOfDay(x); }
+function ymd(d){ return d.getFullYear()+pad(d.getMonth()+1)+pad(d.getDate()); }
+function ymKey(d){ return d.getFullYear()+'_'+pad(d.getMonth()+1); }
+function isWeekend(d){ var w=d.getDay(); return w===0||w===6; }
+function esc(s){ return String(s==null?'':s).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];}); }
+function uniq(a){ var o=[],s={}; a.forEach(function(x){ if(!s[x]){s[x]=1;o.push(x);} }); return o; }
+function baseName(n){ return String(n||'').replace(/\s/g,'').replace(/호$/,''); }
+function toMin(t){ t=String(t||'').replace(':','').padStart(4,'0'); return (+t.slice(0,2))*60 + (+t.slice(2,4)); }
+function fmtTm(t){ t=String(t||'').replace(':','').padStart(4,'0'); return t.slice(0,2)+':'+t.slice(2,4); }
+function toast(msg){ if(typeof showToast==='function') showToast(msg); else alert(msg); }
+function sbHeaders(){ return {'apikey':SB_KEY,'Authorization':'Bearer '+SB_KEY}; }
+
+/* ── 지정표 파싱 ── */
+function parseCond(s){
+  s = String(s||'');
+  var c = {next:false, days:'all'};
+  if(/익일/.test(s)){ c.next = true; s = s.replace(/익일/g,''); }
+  if(/월\s*~\s*금|평일/.test(s)) c.days='weekday';
+  else if(/토|주말|일요/.test(s)) c.days='weekend';
+  return c;
+}
+function parsePlan(text){
+  var groups=[], g=null;
+  String(text||'').split(/\r?\n/).forEach(function(line){
+    var l=line.trim();
+    if(!l || l.charAt(0)==='#') return;
+    var m=l.match(/^\[(.*)\]$/);
+    if(m){
+      var p=m[1].split('|').map(function(x){return x.trim();});
+      var codes=(p[2]||'').split(/[,\s·]+/).map(function(x){return x.trim();}).filter(Boolean);
+      g={label:p[0]||'근무', time:p[1]||'', codes:codes, days:parseCond(p[3]).days, rows:[]};
+      g.key=codes.join('-')||g.label.replace(/\s/g,'');
+      groups.push(g); return;
+    }
+    if(!g) return;
+    var f=l.split('|').map(function(x){return x.trim();});
+    if(!/^\d{1,2}:?\d{2}$/.test(f[0]||'')) return;
+    var c=parseCond(f[3]);
+    g.rows.push({time:fmtTm(f[0]), place:f[1]||'', ship:f[2]||'', days:c.days, next:c.next, cond:f[3]||''});
+  });
+  return groups;
+}
+
+/* ── 매칭 ── */
+function aliases(ship){
+  var s=String(ship||'').replace(/\s/g,'');
+  if(s==='초쾌속선') return FAST_SHIPS.slice();
+  var m=s.match(/^(\D+?)(\d+)호?\((\d+)호?\)$/);
+  if(m) return [m[1]+m[2], m[1]+m[3]];
+  return [baseName(s)];
+}
+function portOf(place){
+  var p=String(place||'');
+  if(/북항/.test(p)) return '목포(북항)';
+  if(/물양장|잔교|국제|여객터미널|목포/.test(p)) return '목포';
+  return p.replace(/\s/g,'');
+}
+function portOk(op, port){
+  op=String(op||'');
+  if(port==='목포') return op.indexOf('목포')===0;
+  return op===port || op.indexOf(port)===0;
+}
+function matchRow(row, voy){
+  if(!voy || voy.error) return {kind:'nodata'};
+  var items=voy.items||[];
+  var names=aliases(row.ship), port=portOf(row.place), tm=toMin(row.time);
+  var isNamed=function(v){ return names.indexOf(baseName(v.nm))>=0; };
+  var routes=uniq(items.filter(function(v){ return isNamed(v)&&portOk(v.op,port); }).map(function(v){return v.rt;}));
+  if(!routes.length) routes=uniq(items.filter(isNamed).map(function(v){return v.rt;}));
+  if(!routes.length) return {kind:'none'};
+  var pool=items.filter(function(v){ return routes.indexOf(v.rt)>=0 && portOk(v.op,port); });
+  var exact=pool.filter(function(v){ return toMin(v.tm)===tm; });
+  var pickOne=function(list){
+    list.sort(function(a,b){ return (isNamed(b)?1:0)-(isNamed(a)?1:0) || Math.abs(toMin(a.tm)-tm)-Math.abs(toMin(b.tm)-tm); });
+    return list[0];
+  };
+  var v, kind;
+  if(exact.length){ v=pickOne(exact); kind='exact'; }
+  else {
+    var near=pool.filter(function(x){ return Math.abs(toMin(x.tm)-tm)<=60; });
+    if(!near.length) return {kind:'none', route:routes.join(', ')};
+    v=pickOne(near); kind='near';
+  }
+  var st=v.st==='비운'?'비운항':v.st;
+  return {kind:kind, ship:v.nm, time:fmtTm(v.tm), route:v.rt, port:v.op, st:st, rs:v.rs,
+          changed:!isNamed(v), blocked:/통제|비운/.test(v.st)};
+}
+
+/* ── 서버 ── */
+async function fetchLike(prefix){
+  var out=[], offset=0;
+  while(true){
+    var url=SB_URL+'/rest/v1/vessel_inspection_sync?key=like.'+encodeURIComponent(prefix+'*')+
+            '&select=key,payload,updated_at&order=key.asc&limit=1000&offset='+offset;
+    var res=await fetch(url,{headers:sbHeaders()});
+    if(!res.ok) throw new Error('조회 실패 '+res.status);
+    var rows=await res.json();
+    out=out.concat(rows);
+    if(rows.length<1000) break;
+    offset+=1000;
+  }
+  return out;
+}
+async function loadPlan(){
+  var row=null;
+  try{ row=await cloudFetch('mokpo_plan'); }catch(e){}
+  if(row && row.payload && row.payload.text){
+    S.planText=row.payload.text;
+    try{ localStorage.setItem(LS_PLAN, S.planText); }catch(e){}
+  } else {
+    S.planText=localStorage.getItem(LS_PLAN) || DEFAULT_PLAN_TEXT;
+  }
+  S.plan=parsePlan(S.planText);
+}
+async function loadRoster(d){
+  var k=ymKey(d);
+  if(S.roster.hasOwnProperty(k)) return S.roster[k];
+  var row=null;
+  try{ row=await cloudFetch('mokpo_roster_'+k); }catch(e){}
+  S.roster[k]=(row && row.payload) ? row.payload : null;
+  return S.roster[k];
+}
+async function loadVoyages(ds, force){
+  if(!force && S.voy[ds] && !S.voy[ds].error && (Date.now()-S.voy[ds].loadedAt)<5*60*1000) return S.voy[ds];
+  try{
+    var res=await fetch(FN_URL+'?ymd='+ds,{headers:sbHeaders()});
+    var j=await res.json();
+    if(!j.ok) throw new Error(j.error||('HTTP '+res.status));
+    S.voy[ds]={items:j.items, fetchedAt:j.fetchedAt, loadedAt:Date.now()};
+  }catch(e){
+    S.voy[ds]={error:String(e.message||e), loadedAt:Date.now()};
+  }
+  return S.voy[ds];
+}
+async function loadDayRecs(ds){
+  var rows=await fetchLike('mokpo_insp_'+ds+'_');
+  var m={};
+  rows.forEach(function(r){ m[r.key.slice(('mokpo_insp_'+ds+'_').length)]=r.payload; });
+  S.recs[ds]=m;
+  return m;
+}
+async function loadMonthRecs(d){
+  var mk=d.getFullYear()+pad(d.getMonth()+1);
+  var rows=await fetchLike('mokpo_insp_'+mk);
+  var m={};
+  rows.forEach(function(r){ m[r.key]=r.payload; });
+  S.month[mk]=m;
+  return m;
+}
+
+/* ── 근무표 ── */
+function rosterDay(d){
+  var r=S.roster[ymKey(d)];
+  return (r && r.days && r.days[String(d.getDate())]) || null;
+}
+function peopleFor(g, rd){
+  if(!rd) return [];
+  var out=[];
+  g.codes.forEach(function(c){ (rd[c]||[]).forEach(function(n){ if(out.indexOf(n)<0) out.push(n); }); });
+  return out;
+}
+function dayOk(days, d){
+  if(days==='weekday') return !isWeekend(d);
+  if(days==='weekend') return isWeekend(d);
+  return true;
+}
+function groupVisible(g, d, rd){
+  if(peopleFor(g, rd).length) return true;
+  return dayOk(g.days, d);
+}
+
+/* 근무편성표 엑셀 파싱 */
+function excelSerialToDate(v){
+  if(typeof v==='number') return new Date(Math.round((v-25569)*86400000));
+  var m=String(v||'').match(/(\d{4})\D+(\d{1,2})/);
+  return m ? new Date(+m[1], +m[2]-1, 1) : null;
+}
+function splitNames(v){
+  return String(v==null?'':v).split(/[\n\r,\/·]+/).map(function(x){return x.replace(/\(.*?\)/g,'').trim();})
+    .filter(function(x){ return x && !/^\d+$/.test(x) && x.length<=6; });
+}
+function parseRosterWorkbook(wb, fileName){
+  var ws=wb.Sheets[wb.SheetNames[0]];
+  var aoa=XLSX.utils.sheet_to_json(ws,{header:1, raw:true, defval:''});
+  (ws['!merges']||[]).forEach(function(mg){
+    if(mg.s.r>3) return; /* 머리글 영역만 병합 채우기 */
+    var v=(aoa[mg.s.r]||[])[mg.s.c];
+    for(var r=mg.s.r;r<=mg.e.r;r++){ aoa[r]=aoa[r]||[]; for(var c=mg.s.c;c<=mg.e.c;c++){ if(aoa[r][c]===''||aoa[r][c]==null) aoa[r][c]=v; } }
+  });
+  var hr=-1;
+  for(var i=0;i<Math.min(aoa.length,10);i++){ if(String(aoa[i][0]).replace(/\s/g,'')==='날짜'){ hr=i; break; } }
+  if(hr<0) throw new Error('"날짜" 머리글을 찾지 못했습니다.');
+  var grp=aoa[hr]||[], sub=aoa[hr+1]||[];
+  var colCode={};
+  for(var c=2;c<Math.max(grp.length,sub.length);c++){
+    var g=String(grp[c]||'').replace(/\s/g,''), s=String(sub[c]||'').replace(/\s/g,'');
+    var paren=(s.match(/\(([^)]*)\)/)||[])[1]||'';
+    if(/조기출근|조출/.test(g) && paren) colCode[c]=paren;
+    else if(/정상/.test(s)) colCode[c]='정상';
+    else if(/연장/.test(g+s) && paren) colCode[c]='연장'+paren;
+  }
+  if(!Object.keys(colCode).length) throw new Error('근무 칸(조출·정상·연장)을 찾지 못했습니다.');
+  var d0=null;
+  for(var t=0;t<hr && !d0;t++){ for(var cc=0;cc<(aoa[t]||[]).length && !d0;cc++){ var x=aoa[t][cc]; if(typeof x==='number' && x>40000) d0=excelSerialToDate(x); } }
+  if(!d0){ var mm=String(fileName||'').match(/(\d{4})년\s*(\d{1,2})월/); if(mm) d0=new Date(+mm[1],+mm[2]-1,1); }
+  if(!d0) throw new Error('근무표의 연·월을 찾지 못했습니다.');
+  var days={}, names=[];
+  for(var r=hr+2;r<aoa.length;r++){
+    var row=aoa[r]||[], day=row[0];
+    if(typeof day!=='number' || day<1 || day>31) { if(String(day).trim()==='' ) continue; else if(Object.keys(days).length) break; else continue; }
+    var rec={};
+    for(var cx=2;cx<row.length;cx++){
+      var nm=splitNames(row[cx]);
+      nm.forEach(function(n){ if(names.indexOf(n)<0) names.push(n); });
+      var code=colCode[cx];
+      if(code && nm.length){ rec[code]=(rec[code]||[]).concat(nm); }
+    }
+    days[String(day)]=rec;
+  }
+  return {year:d0.getFullYear(), month:d0.getMonth()+1, days:days, names:names,
+          codes:uniq(Object.keys(colCode).map(function(k){return colCode[k];})), fileName:fileName||'', uploadedAt:new Date().toISOString()};
+}
+
+/* ── 렌더 공통 ── */
+function root(){ return document.getElementById('page-mokpo'); }
+function render(){
+  var el=root(); if(!el) return;
+  var d=S.date;
+  var html='<div class="shell mk">'+
+    '<div class="page-header">'+
+      '<div><div class="page-title">여객선 출항 전 점검 등록</div>'+
+      '<div class="page-meta">목포 운항관리센터 · 현장업무 지정표 기준</div></div>'+
+      '<div class="mk-me">'+(S.me?'이 컴퓨터: <b>'+esc(S.me)+'</b>':'<span class="mk-warn">이 컴퓨터 이름 미등록</span>')+
+      ' <button class="btn btn-surface mk-sm" data-act="name">'+(S.me?'변경':'등록')+'</button></div>'+
+    '</div>'+
+    '<div class="mk-bar">'+
+      '<div class="mk-tabs">'+
+        tabBtn('reg','등록')+tabBtn('person','개인 집계')+tabBtn('ship','선박 집계')+tabBtn('set','설정')+
+      '</div>'+
+      '<div class="mk-datenav">'+
+        '<button class="btn btn-surface mk-sm" data-act="prev">◀</button>'+
+        '<span class="mk-date">'+(S.tab==='reg' ? d.getFullYear()+'. '+(d.getMonth()+1)+'. '+d.getDate()+'. ('+DOW[d.getDay()]+')' : d.getFullYear()+'년 '+(d.getMonth()+1)+'월')+'</span>'+
+        '<button class="btn btn-surface mk-sm" data-act="next">▶</button>'+
+        '<button class="btn btn-surface mk-sm" data-act="today">오늘</button>'+
+      '</div>'+
+    '</div>'+
+    '<div id="mkBody">'+(S.loading?'<div class="mk-empty">불러오는 중…</div>':body())+'</div>'+
+  '</div>';
+  el.innerHTML=html;
+}
+function tabBtn(k,label){ return '<button class="month-tab'+(S.tab===k?' active':'')+'" data-act="tab" data-tab="'+k+'">'+label+'</button>'; }
+function body(){
+  if(S.tab==='reg') return regBody();
+  if(S.tab==='person') return personBody();
+  if(S.tab==='ship') return shipBody();
+  return setBody();
+}
+
+/* ── 등록 화면 ── */
+function regBody(){
+  var d=S.date, ds=ymd(d), rd=rosterDay(d), recs=S.recs[ds]||{};
+  var voy=S.voy[ds], voyNext=S.voy[ymd(addDays(d,1))];
+  S.rowIndex={};
+  var info=[];
+  if(!S.roster[ymKey(d)]) info.push('<span class="mk-warn">'+(d.getMonth()+1)+'월 근무표가 없습니다 — 설정에서 근무편성표 엑셀을 올려 주세요.</span>');
+  if(voy && voy.error) info.push('<span class="mk-warn">운항정보를 불러오지 못했습니다 ('+esc(voy.error)+') — 지정표 선명으로 표시합니다.</span>');
+  else if(voy && voy.fetchedAt){ var fa=new Date(voy.fetchedAt); info.push('운항정보 '+pad(fa.getHours())+':'+pad(fa.getMinutes())+' 기준'); }
+  var html='<div class="mk-info">'+info.join(' · ')+' <button class="btn btn-surface mk-sm" data-act="refresh">↻ 새로고침</button></div>';
+  var groups=S.plan.filter(function(g){ return groupVisible(g,d,rd); });
+  if(!groups.length) return html+'<div class="mk-empty">지정표가 비어 있습니다.</div>';
+  groups.forEach(function(g){
+    var people=peopleFor(g,rd);
+    var mine=S.me && people.indexOf(S.me)>=0;
+    var rows=g.rows.filter(function(r){ return dayOk(r.days,d); });
+    var done=0, total=0;
+    var rowsHtml=rows.map(function(r){
+      var id=g.key+'_'+r.time.replace(':','')+'_'+baseName(r.ship);
+      var m=matchRow(r, r.next?voyNext:voy);
+      S.rowIndex[id]={g:g,r:r,m:m};
+      var rec=recs[id]; var checked=rec && !rec.deleted;
+      if(!(m.blocked)) total++;
+      if(checked) done++;
+      return rowHtml(id,r,m,rec,checked);
+    }).join('');
+    var isOpen = S.open.hasOwnProperty(g.key) ? S.open[g.key] : mine;
+    html+='<div class="mk-card'+(mine?' mine':'')+'">'+
+      '<div class="mk-card-hd" data-act="toggle" data-g="'+esc(g.key)+'">'+
+        '<span class="mk-caret">'+(isOpen?'▾':'▸')+'</span>'+
+        '<span class="mk-gl">'+esc(g.label)+'</span>'+
+        '<span class="mk-gt">'+esc(g.time)+'</span>'+
+        '<span class="mk-people">'+(people.length?people.map(function(p){return '<span class="mk-p'+(p===S.me?' me':'')+'">'+esc(p)+'</span>';}).join(''):'<span class="mk-dim">근무자 없음</span>')+'</span>'+
+        '<span class="mk-prog'+(total&&done>=total?' full':'')+'">'+done+' / '+total+'</span>'+
+      '</div>'+
+      (isOpen?'<table class="mk-tbl"><thead><tr><th>시간</th><th>장소</th><th>선박</th><th>항로</th><th>운항</th><th>점검</th><th>보고서</th></tr></thead><tbody>'+rowsHtml+'</tbody></table>':'')+
+    '</div>';
+  });
+  return html;
+}
+function rowHtml(id,r,m,rec,checked){
+  var shipName = (m.kind==='exact'||m.kind==='near') ? m.ship : r.ship;
+  var sub='';
+  if(m.kind==='exact'||m.kind==='near'){
+    if(baseName(m.ship)!==baseName(r.ship) && (m.changed || aliases(r.ship).length>2)) sub+='<div class="mk-sub">지정표: '+esc(r.ship)+'</div>';
+    if(m.kind==='near') sub+='<div class="mk-sub mk-warn">실제 출항 '+esc(m.time)+'</div>';
+  }
+  var st;
+  if(m.kind==='nodata') st='<span class="mk-dim">-</span>';
+  else if(m.kind==='none') st='<span class="mk-badge gray">운항계획 없음</span>';
+  else if(m.blocked) st='<span class="mk-badge red">'+esc(m.st)+'</span>'+(m.rs?'<div class="mk-sub">'+esc(m.rs)+'</div>':'');
+  else st='<span class="mk-badge green">'+esc(m.st||'정상')+'</span>';
+  var chk, rep;
+  if(m.blocked && !checked){
+    chk='<span class="mk-dim">통제</span>'; rep='';
+  } else {
+    chk='<label class="mk-chk"><input type="checkbox" data-act="check" data-id="'+esc(id)+'"'+(checked?' checked':'')+'>'+
+        (checked?'<span class="mk-by'+(rec.by===S.me?' me':'')+'">'+esc(rec.by)+'</span>':'')+'</label>';
+    rep=checked?'<button class="mk-rep'+(rec.report===0?' no':'')+'" data-act="report" data-id="'+esc(id)+'">'+(rec.report===0?'무':'유')+'</button>':'';
+  }
+  return '<tr class="'+(m.blocked?'blocked':'')+(checked?' done':'')+'">'+
+    '<td class="mk-tm">'+(r.next?'<span class="mk-dim">익일</span> ':'')+esc(r.time)+'</td>'+
+    '<td>'+esc(r.place)+'</td>'+
+    '<td><b>'+esc(shipName)+'</b>'+sub+'</td>'+
+    '<td class="mk-dim">'+esc(m.route||'')+'</td>'+
+    '<td>'+st+'</td><td>'+chk+'</td><td>'+rep+'</td></tr>';
+}
+
+async function toggleCheck(id, el){
+  var ds=ymd(S.date), info=S.rowIndex[id];
+  if(!info) return;
+  if(!S.me){ el.checked=false; askName(); return; }
+  var recs=S.recs[ds]=S.recs[ds]||{};
+  var cur=recs[id], next;
+  if(cur && !cur.deleted){
+    if(cur.by!==S.me && !confirm(cur.by+'님이 체크한 항목입니다. 해제할까요?')){ el.checked=true; return; }
+    next=Object.assign({},cur,{deleted:true, at:new Date().toISOString(), changedBy:S.me});
+  } else {
+    var m=info.m, r=info.r, hasM=(m.kind==='exact'||m.kind==='near');
+    next={date:ds, group:info.g.label, planTime:r.time, planShip:r.ship, place:r.place,
+          ship:hasM?m.ship:r.ship, time:hasM?m.time:r.time, route:hasM?m.route:'',
+          next:!!r.next, by:S.me, report:1, at:new Date().toISOString()};
+  }
+  recs[id]=next; render();
+  var ok=await cloudUpsert('mokpo_insp_'+ds+'_'+id, next);
+  if(!ok){ recs[id]=cur; render(); toast('저장 실패 — 인터넷 연결을 확인해 주세요'); }
+}
+async function toggleReport(id){
+  var ds=ymd(S.date), recs=S.recs[ds]||{}, cur=recs[id];
+  if(!cur || cur.deleted) return;
+  var next=Object.assign({},cur,{report:cur.report===0?1:0, at:new Date().toISOString(), changedBy:S.me||cur.by});
+  recs[id]=next; render();
+  var ok=await cloudUpsert('mokpo_insp_'+ds+'_'+id, next);
+  if(!ok){ recs[id]=cur; render(); toast('저장 실패 — 인터넷 연결을 확인해 주세요'); }
+}
+
+/* ── 집계 ── */
+function monthStats(){
+  var d=S.date, mk=d.getFullYear()+pad(d.getMonth()+1), m=S.month[mk]||{};
+  var nDays=new Date(d.getFullYear(), d.getMonth()+1, 0).getDate();
+  var person={}, ship={};
+  Object.keys(m).forEach(function(k){
+    var p=m[k]; if(!p || p.deleted) return;
+    var day=+String(p.date||k.slice(11,19)).slice(6,8);
+    var who=p.by||'(미상)';
+    person[who]=person[who]||{};
+    var c=person[who][day]=person[who][day]||{y:0,n:0};
+    if(p.report===0) c.n++; else c.y++;
+    var sn=p.ship||p.planShip||'(미상)';
+    ship[sn]=ship[sn]||{};
+    ship[sn][day]=(ship[sn][day]||0)+1;
+  });
+  var r=S.roster[ymKey(d)];
+  var order=(r&&r.names)?r.names.slice():[];
+  var people=order.filter(function(n){return person[n];}).concat(Object.keys(person).filter(function(n){return order.indexOf(n)<0;}));
+  return {nDays:nDays, person:person, people:people, ship:ship, ships:Object.keys(ship).sort(function(a,b){return a.localeCompare(b,'ko');})};
+}
+function personBody(){
+  var s=monthStats();
+  if(!s.people.length) return '<div class="mk-empty">이번 달 등록된 점검이 없습니다.</div>';
+  var h='<div class="mk-info"><button class="btn btn-surface mk-sm" data-act="xls-person">⬇ 엑셀 다운로드</button></div><div class="mk-scroll"><table class="mk-agg"><thead><tr><th class="mk-sticky">이름</th>';
+  for(var i=1;i<=s.nDays;i++) h+='<th>'+i+'</th>';
+  h+='<th>유</th><th>무</th><th>합계</th></tr></thead><tbody>';
+  var ty=0,tn=0;
+  s.people.forEach(function(p){
+    var y=0,n=0; h+='<tr><td class="mk-sticky"><b>'+esc(p)+'</b></td>';
+    for(var i=1;i<=s.nDays;i++){
+      var c=s.person[p][i];
+      if(c){ y+=c.y; n+=c.n; h+='<td>'+(c.y||'')+(c.n?'<span class="mk-no">무'+c.n+'</span>':'')+'</td>'; } else h+='<td></td>';
+    }
+    ty+=y; tn+=n;
+    h+='<td><b>'+y+'</b></td><td class="mk-no">'+(n||'')+'</td><td><b>'+(y+n)+'</b></td></tr>';
+  });
+  h+='</tbody><tfoot><tr><td class="mk-sticky">합계</td>';
+  for(var j=1;j<=s.nDays;j++){
+    var dy=0,dn=0; s.people.forEach(function(p){ var c=s.person[p][j]; if(c){dy+=c.y;dn+=c.n;} });
+    h+='<td>'+((dy+dn)||'')+'</td>';
+  }
+  h+='<td>'+ty+'</td><td>'+tn+'</td><td>'+(ty+tn)+'</td></tr></tfoot></table></div>';
+  return h;
+}
+function shipBody(){
+  var s=monthStats();
+  if(!s.ships.length) return '<div class="mk-empty">이번 달 등록된 점검이 없습니다.</div>';
+  var h='<div class="mk-info"><button class="btn btn-surface mk-sm" data-act="xls-ship">⬇ 엑셀 다운로드</button></div><div class="mk-scroll"><table class="mk-agg"><thead><tr><th class="mk-sticky">선박</th>';
+  for(var i=1;i<=s.nDays;i++) h+='<th>'+i+'</th>';
+  h+='<th>계</th></tr></thead><tbody>';
+  var grand=0;
+  s.ships.forEach(function(sn){
+    var t=0; h+='<tr><td class="mk-sticky"><b>'+esc(sn)+'</b></td>';
+    for(var i=1;i<=s.nDays;i++){ var c=s.ship[sn][i]||0; t+=c; h+='<td>'+(c||'')+'</td>'; }
+    grand+=t; h+='<td><b>'+t+'</b></td></tr>';
+  });
+  h+='</tbody><tfoot><tr><td class="mk-sticky">합계</td>';
+  for(var j=1;j<=s.nDays;j++){ var dt=0; s.ships.forEach(function(sn){ dt+=s.ship[sn][j]||0; }); h+='<td>'+(dt||'')+'</td>'; }
+  h+='<td>'+grand+'</td></tr></tfoot></table></div>';
+  return h;
+}
+function exportPerson(){
+  var s=monthStats(), d=S.date, mo=d.getMonth()+1;
+  var r1=[mo+'월'], r2=['보고서'];
+  s.people.forEach(function(p){ r1.push(p,''); r2.push('유','무'); });
+  r1.push('합계','',''); r2.push('유','무','계');
+  var aoa=[r1,r2];
+  var tot=s.people.map(function(){return {y:0,n:0};});
+  for(var i=1;i<=s.nDays;i++){
+    var row=[i+'일'], dy=0, dn=0;
+    s.people.forEach(function(p,pi){ var c=s.person[p][i]||{y:0,n:0}; row.push(c.y||'',c.n||''); dy+=c.y; dn+=c.n; tot[pi].y+=c.y; tot[pi].n+=c.n; });
+    row.push(dy,dn,dy+dn); aoa.push(row);
+  }
+  var last=['계'], ty=0, tn=0;
+  tot.forEach(function(t){ last.push(t.y,t.n); ty+=t.y; tn+=t.n; });
+  last.push(ty,tn,ty+tn); aoa.push(last);
+  writeXlsx(aoa, d.getFullYear()+'년 '+mo+'월(개인)', d.getFullYear()+'년_'+mo+'월_출항전점검_개인집계_목포.xlsx');
+}
+function exportShip(){
+  var s=monthStats(), d=S.date, mo=d.getMonth()+1;
+  var head=[mo+'월']; for(var i=1;i<=s.nDays;i++) head.push(i+'일'); head.push('계');
+  var aoa=[head], colTot=new Array(s.nDays+1).fill(0);
+  s.ships.forEach(function(sn){
+    var row=[sn], t=0;
+    for(var i=1;i<=s.nDays;i++){ var c=s.ship[sn][i]||0; row.push(c||''); t+=c; colTot[i]+=c; }
+    row.push(t); aoa.push(row);
+  });
+  var last=['합계'], g=0; for(var j=1;j<=s.nDays;j++){ last.push(colTot[j]); g+=colTot[j]; } last.push(g); aoa.push(last);
+  writeXlsx(aoa, d.getFullYear()+'년 '+mo+'월(선박)', d.getFullYear()+'년_'+mo+'월_출항전점검_선박집계_목포.xlsx');
+}
+function writeXlsx(aoa, sheetName, fileName){
+  var wb=XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(aoa), sheetName.slice(0,31));
+  XLSX.writeFile(wb, fileName);
+}
+
+/* ── 설정 ── */
+function setBody(){
+  var d=S.date, r=S.roster[ymKey(d)];
+  var h='<div class="mk-set">';
+  h+='<div class="mk-set-sec"><div class="section-title">근무편성표 ('+d.getFullYear()+'년 '+(d.getMonth()+1)+'월)</div>';
+  if(r){
+    var up=new Date(r.uploadedAt);
+    h+='<div class="mk-info">등록됨 · '+esc(r.fileName)+' · '+Object.keys(r.days).length+'일 · '+r.names.length+'명 · '+
+       up.getFullYear()+'.'+(up.getMonth()+1)+'.'+up.getDate()+' '+pad(up.getHours())+':'+pad(up.getMinutes())+' 업로드</div>';
+    h+='<div class="mk-dim" style="margin-bottom:8px">인식한 근무 칸: '+esc(r.codes.join(', '))+'</div>';
+  } else h+='<div class="mk-info mk-warn">이 달 근무표가 없습니다.</div>';
+  h+='<label class="btn btn-dl mk-sm" style="cursor:pointer">⬆ 근무편성표 엑셀 올리기<input type="file" accept=".xlsx,.xls,.xlsm" data-act="roster" style="display:none"></label>'+
+     '<div class="mk-dim" style="margin-top:6px">"운항관리센터 근무 편성표(센터)" 엑셀을 그대로 올리면 됩니다. 연·월은 파일 안 날짜로 정해지며, 같은 달은 덮어씁니다.</div></div>';
+  h+='<div class="mk-set-sec"><div class="section-title">현장업무 지정표</div>'+
+     '<textarea id="mkPlanText" class="mk-plan" spellcheck="false">'+esc(S.planText)+'</textarea>'+
+     '<div style="display:flex;gap:8px;margin-top:8px"><button class="btn btn-save mk-sm" data-act="plan-save">저장</button>'+
+     '<button class="btn btn-surface mk-sm" data-act="plan-reset">12월 1일자 기본값으로</button></div>'+
+     '<div class="mk-dim" style="margin-top:6px">저장하면 모든 컴퓨터에 같은 지정표가 적용됩니다.</div></div>';
+  h+='</div>';
+  return h;
+}
+async function uploadRoster(file){
+  try{
+    var buf=await file.arrayBuffer();
+    var wb=XLSX.read(buf,{type:'array'});
+    var p=parseRosterWorkbook(wb, file.name);
+    var k=p.year+'_'+pad(p.month);
+    if(!confirm(p.year+'년 '+p.month+'월 근무표 ('+Object.keys(p.days).length+'일, '+p.names.length+'명)를 저장할까요?')) return;
+    var ok=await cloudUpsert('mokpo_roster_'+k, p);
+    if(!ok) throw new Error('서버 저장 실패');
+    S.roster[k]=p;
+    toast(p.year+'년 '+p.month+'월 근무표 저장 완료');
+    S.date=startOfDay(new Date(p.year,p.month-1, (S.date.getMonth()+1===p.month && S.date.getFullYear()===p.year)?S.date.getDate():1));
+    render();
+  }catch(e){ toast('근무표 읽기 실패: '+(e.message||e)); }
+}
+async function savePlan(text){
+  var groups=parsePlan(text);
+  if(!groups.length){ toast('지정표에서 근무형태를 찾지 못했습니다'); return; }
+  var ok=await cloudUpsert('mokpo_plan',{text:text, updatedAt:new Date().toISOString(), by:S.me});
+  if(!ok){ toast('저장 실패'); return; }
+  S.planText=text; S.plan=groups;
+  try{ localStorage.setItem(LS_PLAN,text); }catch(e){}
+  toast('지정표 저장 완료 ('+groups.length+'개 근무형태)');
+  render();
+}
+
+/* ── 이름 등록 ── */
+function askName(){
+  var r=S.roster[ymKey(S.date)];
+  var names=(r&&r.names)||[];
+  var ov=document.createElement('div');
+  ov.className='mk-ov';
+  ov.innerHTML='<div class="mk-dlg"><div class="section-title">이 컴퓨터 사용자</div>'+
+    '<div class="mk-dim" style="margin-bottom:10px">체크한 점검은 이 이름으로 저장됩니다. 이 컴퓨터에만 기억됩니다.</div>'+
+    (names.length?'<div class="mk-names">'+names.map(function(n){return '<button class="mk-p'+(n===S.me?' me':'')+'" data-n="'+esc(n)+'">'+esc(n)+'</button>';}).join('')+'</div>':'')+
+    '<input class="mk-inp" placeholder="이름 직접 입력" value="'+esc(S.me)+'">'+
+    '<div style="display:flex;gap:8px;justify-content:flex-end;margin-top:12px"><button class="btn btn-surface mk-sm" data-x>취소</button><button class="btn btn-dl mk-sm" data-ok>저장</button></div></div>';
+  document.body.appendChild(ov);
+  var inp=ov.querySelector('.mk-inp');
+  ov.addEventListener('click',function(e){
+    var b=e.target.closest('[data-n]');
+    if(b){ inp.value=b.getAttribute('data-n'); }
+    if(e.target===ov || e.target.hasAttribute('data-x')) ov.remove();
+    if(e.target.hasAttribute('data-ok')){
+      var v=inp.value.trim(); if(!v) return;
+      S.me=v; localStorage.setItem(LS_ME,v); ov.remove(); render();
+    }
+  });
+  inp.focus();
+}
+
+/* ── 데이터 로드 + 표시 ── */
+var _seq=0;
+async function refresh(force){
+  var seq=++_seq, d=S.date;
+  S.loading=!S.plan.length; render();
+  try{
+    if(!S.plan.length || force) await loadPlan();
+    await loadRoster(d);
+    if(S.tab==='reg'){
+      var ds=ymd(d);
+      await Promise.all([loadVoyages(ds,force), loadVoyages(ymd(addDays(d,1)),force), loadDayRecs(ds)]);
+    } else if(S.tab==='person'||S.tab==='ship'){
+      await loadMonthRecs(d);
+    }
+  }catch(e){ toast('불러오기 오류: '+(e.message||e)); }
+  if(seq!==_seq) return;
+  S.loading=false; render();
+}
+
+function onClick(e){
+  var t=e.target.closest('[data-act]'); if(!t || t.tagName==='INPUT') return;
+  var a=t.getAttribute('data-act');
+  if(a==='tab'){ S.tab=t.getAttribute('data-tab'); refresh(); }
+  else if(a==='prev'||a==='next'){
+    var dir=a==='prev'?-1:1;
+    S.date = S.tab==='reg' ? addDays(S.date,dir) : new Date(S.date.getFullYear(), S.date.getMonth()+dir, 1);
+    refresh();
+  }
+  else if(a==='today'){ S.date=startOfDay(new Date()); refresh(); }
+  else if(a==='refresh'){ refresh(true); }
+  else if(a==='toggle'){ var k=t.getAttribute('data-g'); var cur=S.open.hasOwnProperty(k)?S.open[k]:!!t.closest('.mine'); S.open[k]=!cur; render(); }
+  else if(a==='report'){ toggleReport(t.getAttribute('data-id')); }
+  else if(a==='name'){ askName(); }
+  else if(a==='xls-person'){ exportPerson(); }
+  else if(a==='xls-ship'){ exportShip(); }
+  else if(a==='plan-save'){ savePlan(document.getElementById('mkPlanText').value); }
+  else if(a==='plan-reset'){ if(confirm('지정표를 12월 1일자 기본값으로 되돌릴까요? (저장을 눌러야 적용됩니다)')) document.getElementById('mkPlanText').value=DEFAULT_PLAN_TEXT; }
+}
+function onChange(e){
+  var t=e.target, a=t.getAttribute && t.getAttribute('data-act');
+  if(a==='check') toggleCheck(t.getAttribute('data-id'), t);
+  else if(a==='roster' && t.files && t.files[0]){ uploadRoster(t.files[0]); t.value=''; }
+}
+
+var _bound=false, _timer=null;
+window.MOKPO = {
+  show: function(){
+    var el=root(); if(!el) return;
+    if(!_bound){ el.addEventListener('click',onClick); el.addEventListener('change',onChange); _bound=true; }
+    refresh();
+    if(_timer) clearInterval(_timer);
+    _timer=setInterval(function(){
+      if(CENTER==='mokpo' && el.classList.contains('active') && S.tab==='reg' && !document.hidden) refresh();
+    }, 3*60*1000);
+  },
+  _parsePlan: parsePlan, _matchRow: matchRow, _parseRoster: parseRosterWorkbook, _state: S
+};
+
+/* 목포 선택 시 상단 버튼 숨기고 등록 화면으로 */
+window.applyMokpoMode = function(){
+  var isM = CENTER==='mokpo';
+  var ta=document.querySelector('.topbar-actions'); if(ta) ta.style.display = isM ? 'none' : '';
+  var nav=document.getElementById('nav-inspection');
+  if(nav && nav.classList.contains('active')) showPage('inspection');
+};
+
+/* 스타일 */
+var css=document.createElement('style');
+css.textContent=[
+'.mk .page-header{align-items:center}',
+'.mk-me{font-size:12px;color:var(--text2);display:flex;align-items:center;gap:8px}',
+'.mk-sm{height:28px;padding:0 10px;font-size:12px}',
+'.mk-bar{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:12px}',
+'.mk-tabs{display:flex;gap:4px}',
+'.mk-datenav{display:flex;align-items:center;gap:6px}',
+'.mk-date{font-size:15px;font-weight:600;min-width:150px;text-align:center}',
+'.mk-info{font-size:12px;color:var(--text2);margin:0 0 10px;display:flex;align-items:center;gap:8px;flex-wrap:wrap}',
+'.mk-warn{color:var(--red)}',
+'.mk-dim{color:var(--text3);font-size:12px}',
+'.mk-empty{padding:40px;text-align:center;color:var(--text3)}',
+'.mk-card{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius-lg);margin-bottom:10px;overflow:hidden}',
+'.mk-card.mine{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent)}',
+'.mk-card-hd{display:flex;align-items:center;gap:12px;padding:12px 16px;cursor:pointer;user-select:none}',
+'.mk-card-hd:hover{background:var(--bg)}',
+'.mk-caret{width:12px;color:var(--text3)}',
+'.mk-gl{font-size:15px;font-weight:700;min-width:84px}',
+'.mk-gt{font-size:12px;color:var(--text2);min-width:96px;font-family:var(--mono)}',
+'.mk-people{display:flex;gap:6px;flex-wrap:wrap;flex:1}',
+'.mk-p{display:inline-block;padding:2px 9px;border-radius:100px;background:var(--bg);border:1px solid var(--border);font-size:12px;cursor:default}',
+'button.mk-p{cursor:pointer;height:30px;padding:0 12px}',
+'.mk-p.me{background:var(--accent);border-color:var(--accent);color:#fff}',
+'.mk-prog{font-family:var(--mono);font-size:12px;color:var(--text2);background:var(--bg);border-radius:100px;padding:2px 10px}',
+'.mk-prog.full{background:var(--green-light);color:var(--green)}',
+'.mk-tbl{width:100%;border-collapse:collapse;border-top:1px solid var(--border)}',
+'.mk-tbl th{font-size:11px;font-weight:500;color:var(--text3);text-align:left;padding:6px 12px;background:var(--bg)}',
+'.mk-tbl td{padding:9px 12px;border-top:1px solid var(--border);vertical-align:middle;font-size:13px}',
+'.mk-tbl tr.done td{background:#f7fbf8}',
+'.mk-tbl tr.blocked td{background:var(--red-light);color:var(--text2)}',
+'.mk-tm{font-family:var(--mono);white-space:nowrap}',
+'.mk-sub{font-size:11px;color:var(--text3);margin-top:2px}',
+'.mk-sub.mk-warn{color:var(--amber)}',
+'.mk-tbl td:nth-child(2),.mk-tbl td:nth-child(4){white-space:nowrap}',
+'.mk-badge{white-space:nowrap;display:inline-block;font-size:11px;font-weight:600;padding:2px 8px;border-radius:100px}',
+'.mk-badge.green{background:var(--green-light);color:var(--green)}',
+'.mk-badge.red{background:var(--red);color:#fff}',
+'.mk-badge.gray{background:var(--bg);color:var(--text3);border:1px solid var(--border)}',
+'.mk-chk{display:flex;align-items:center;gap:8px;cursor:pointer}',
+'.mk-chk input{width:20px;height:20px;cursor:pointer;accent-color:var(--green)}',
+'.mk-by{font-size:12px;color:var(--text2)}',
+'.mk-by.me{color:var(--green);font-weight:600}',
+'.mk-rep{height:26px;min-width:40px;border-radius:var(--radius);border:1px solid var(--border);background:var(--surface);font-size:12px;cursor:pointer;color:var(--green);font-weight:600}',
+'.mk-rep.no{background:var(--red);border-color:var(--red);color:#fff}',
+'.mk-scroll{overflow-x:auto;background:var(--surface);border:1px solid var(--border);border-radius:var(--radius-lg)}',
+'.mk-agg{border-collapse:collapse;font-size:12px;min-width:100%}',
+'.mk-agg th,.mk-agg td{border-bottom:1px solid var(--border);padding:6px 7px;text-align:center;white-space:nowrap}',
+'.mk-agg th{background:var(--bg);font-weight:500;color:var(--text2)}',
+'.mk-agg tfoot td{font-weight:600;background:var(--bg)}',
+'.mk-sticky{position:sticky;left:0;background:var(--surface);text-align:left!important;z-index:1}',
+'.mk-agg th.mk-sticky,.mk-agg tfoot .mk-sticky{background:var(--bg)}',
+'.mk-no{color:var(--red);font-size:11px;margin-left:2px}',
+'.mk-set-sec{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius-lg);padding:16px;margin-bottom:12px}',
+'.mk-plan{width:100%;min-height:420px;font-family:var(--mono);font-size:12px;line-height:1.6;padding:10px;border:1px solid var(--border);border-radius:var(--radius)}',
+'.mk-ov{position:fixed;inset:0;background:rgba(0,0,0,.35);z-index:500;display:flex;align-items:center;justify-content:center}',
+'.mk-dlg{background:var(--surface);border-radius:var(--radius-lg);padding:20px;width:min(440px,92vw)}',
+'.mk-names{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px}',
+'.mk-inp{width:100%;height:34px;border:1px solid var(--border);border-radius:var(--radius);padding:0 10px;font-family:var(--sans)}'
+].join('\n');
+document.head.appendChild(css);
+
+applyMokpoMode();
+})();

@@ -310,7 +310,7 @@ td.cell-trip .sch-worker-sel{color:#1d4ed8;font-weight:700;background:transparen
 .sch-table-wrap.sch-fit-screen .note-in{height:100%;padding:0 6px;border:none;border-radius:0}
 
 /* ── 센터 전환 ── */
-.center-switcher{display:flex;gap:4px;padding:10px 12px 10px;border-bottom:1px solid var(--border);margin-bottom:4px}
+.center-switcher{display:grid;grid-template-columns:repeat(3,1fr);gap:4px;padding:10px 12px 10px;border-bottom:1px solid var(--border);margin-bottom:4px}
 .center-btn{flex:1;height:34px;border:1px solid var(--border);border-radius:var(--radius);font-family:var(--sans);font-size:13px;font-weight:600;cursor:pointer;background:var(--bg);color:var(--text2);transition:all .15s}
 .center-btn.active{background:var(--accent);color:#fff;border-color:var(--accent)}
 .center-btn:not(.active):hover{background:var(--accent-light);color:var(--accent);border-color:var(--accent)}
@@ -447,6 +447,10 @@ td.cell-trip .sch-worker-sel{color:#1d4ed8;font-weight:700;background:transparen
   <div class="center-switcher">
     <button class="center-btn active" id="btn-jindo" onclick="switchCenter('jindo')">진도</button>
     <button class="center-btn" id="btn-namgang" onclick="switchCenter('namgang')">남강</button>
+    <button class="center-btn" id="btn-mokpo" onclick="switchCenter('mokpo')">목포</button>
+    <button class="center-btn" id="btn-haui" onclick="switchCenter('haui')">하의</button>
+    <button class="center-btn" id="btn-heuksan" onclick="switchCenter('heuksan')">흑산</button>
+    <button class="center-btn" id="btn-docho" onclick="switchCenter('docho')">도초</button>
   </div>
   <nav class="sidenav">
     <div class="sidenav-label">메뉴</div>
@@ -529,6 +533,9 @@ td.cell-trip .sch-worker-sel{color:#1d4ed8;font-weight:700;background:transparen
 </div><!-- /shell -->
 </div><!-- /page-inspection -->
 
+<!-- 목포: 현장업무 지정표 기반 출항 전 점검 등록 (mokpo.js) -->
+<div id="page-mokpo" class="page"></div>
+
 <div id="page-drone" class="page" style="padding:0;height:calc(100vh - 48px);">
   <iframe id="droneFrame" src="drone_forms.html" style="width:100%;height:100%;border:none;display:block;"></iframe>
 </div>
@@ -601,14 +608,46 @@ const DAYS_IN = {1:31,2:28,3:31,4:30,5:31,6:30,7:31,8:31,9:30,10:31,11:30,12:31}
 
 /* ── 센터 선택 ── */
 /* URL 해시(#jindo / #namgang)가 있으면 그것을 우선 사용 */
-var _urlHash = window.location.hash.replace('#','');
-var CENTER = (_urlHash==='jindo'||_urlHash==='namgang') ? _urlHash
-           : (localStorage.getItem('vis_center') || 'jindo');
-var CENTER_FIXED = (_urlHash==='jindo'||_urlHash==='namgang'); /* 해시로 고정된 경우 */
+/* 센터 목록 — 새 센터는 여기에 한 줄 추가 + SCH_SLOTS에 근무 슬롯 추가 */
+var CENTERS = {
+  jindo:   {label:'진도', prefix:''},          /* 진도는 기존 키 그대로 유지해 데이터 손실 방지 */
+  namgang: {label:'남강', prefix:'namgang_'},
+  mokpo:   {label:'목포', prefix:'mokpo_'},
+  haui:    {label:'하의', prefix:'haui_'},
+  heuksan: {label:'흑산', prefix:'heuksan_'},
+  docho:   {label:'도초', prefix:'docho_'}
+};
+var CENTER_KEYS = Object.keys(CENTERS);
+function isCenterKey(k){ return Object.prototype.hasOwnProperty.call(CENTERS, k); }
+/* 주소 끝 #mokpo 또는 #목포 둘 다 인식 → 센터 키로 변환 */
+function centerFromHash(h){
+  var v = String(h||'').replace(/^#/,'');
+  try{ v = decodeURIComponent(v); }catch(e){}
+  v = v.trim().toLowerCase();
+  if(isCenterKey(v)) return v;
+  for(var k in CENTERS){ if(CENTERS[k].label === v) return k; }
+  return '';
+}
+var _urlHash = centerFromHash(window.location.hash);
+var _savedCenter = localStorage.getItem('vis_center');
+/* 주소의 센터 이름만 바꿔도 해당 센터 화면으로 새로 열기 */
+window.addEventListener('hashchange', function(){
+  if(centerFromHash(window.location.hash) !== (CENTER_FIXED ? CENTER : '')) location.reload();
+});
+var CENTER = isCenterKey(_urlHash) ? _urlHash
+           : (isCenterKey(_savedCenter) ? _savedCenter : 'jindo');
+var CENTER_FIXED = isCenterKey(_urlHash); /* 해시로 고정된 경우 */
 
-function centerLabel(){ return CENTER==='jindo'?'진도':'남강'; }
-/* 진도는 기존 키 그대로 유지해 데이터 손실 방지 */
-function centerPrefix(){ return CENTER==='jindo'?'':'namgang_'; }
+function centerLabel(){ return CENTERS[CENTER].label; }
+function centerPrefix(){ return CENTERS[CENTER].prefix; }
+/* 진도·남강 외 신규 센터는 진도 기본 선박/인원을 쓰지 않고 빈 목록으로 시작 */
+function usesJindoDefaults(){ return CENTER==='jindo' || CENTER==='namgang'; }
+function syncCenterButtons(){
+  CENTER_KEYS.forEach(function(k){
+    var b = document.getElementById('btn-'+k);
+    if(b) b.classList.toggle('active', CENTER===k);
+  });
+}
 
 /* ── Supabase 클라우드 동기화 ── */
 const SB_URL = 'https://fnpsaypaxpxyyqmrqwai.supabase.co';
@@ -695,7 +734,7 @@ setActiveVisInspectors(curMonth);
 /* ── inspectors storage ── */
 function loadVisInspectors(){
   try { var r=localStorage.getItem(centerPrefix()+'vis_inspectors'); if(r) return JSON.parse(r); } catch(e){}
-  return DEFAULT_INSPECTORS.slice();
+  return usesJindoDefaults() ? DEFAULT_INSPECTORS.slice() : [];
 }
 function saveVisInspectors(list){ localStorage.setItem(centerPrefix()+'vis_inspectors', JSON.stringify(list)); }
 function normalizeNameList(list){
@@ -1026,6 +1065,7 @@ function applyVisShipConfig(monthMap, fallbackList, seedMonth){
 
 function loadShips(){
   try { var r=localStorage.getItem(centerPrefix()+'vis_ships'); if(r) return JSON.parse(r); } catch(e){}
+  if(!usesJindoDefaults()) return [];
   return DEFAULT_SHIPS.map(function(s){return {name:s.name};});
 }
 function saveShips(list){ localStorage.setItem(centerPrefix()+'vis_ships', JSON.stringify(list)); }
@@ -2187,11 +2227,11 @@ async function initSync(){
   if(CENTER_FIXED){
     document.querySelector('.center-switcher').style.display = 'none';
   } else {
-    document.getElementById('btn-jindo').classList.toggle('active', CENTER==='jindo');
-    document.getElementById('btn-namgang').classList.toggle('active', CENTER==='namgang');
+    syncCenterButtons();
   }
   document.getElementById('topbarCenter').textContent = centerLabel();
   document.getElementById('pageMeta').textContent = '2026년 · ' + centerLabel() + '사무소';
+  document.title = centerLabel() + ' · 출항 전 점검 — 2026';
 })();
 initSync();
 
@@ -2213,6 +2253,7 @@ var SCH_SLOTS = {
     {key:'b', label:'B (14:00이전)', time:'14:00~22:00', leave:true},
     {key:'c', label:'C (09:00~18:00)', time:'09:00~18:00', leave:true}
   ]
+  /* 목포·하의·흑산·도초: 근무 시간이 정해지면 여기에 추가 (없으면 진도 슬롯 사용) */
 };
 function getSlots(){ return SCH_SLOTS[CENTER] || SCH_SLOTS.jindo; }
 
@@ -3460,11 +3501,11 @@ function switchCenter(c){
   localStorage.setItem('vis_center', c);
 
   /* 버튼 활성화 */
-  document.getElementById('btn-jindo').classList.toggle('active', c==='jindo');
-  document.getElementById('btn-namgang').classList.toggle('active', c==='namgang');
+  syncCenterButtons();
 
   /* 상단바 텍스트 */
   document.getElementById('topbarCenter').textContent = centerLabel();
+  document.title = centerLabel() + ' · 출항 전 점검 — 2026';
 
   /* 센터별 선명·인원 재로드 */
   SHIPS = loadShips();
@@ -3488,14 +3529,22 @@ function switchCenter(c){
 
   /* 클라우드에서 최신 데이터 로드 (buildTabs 포함) */
   initSync();
+
+  /* 목포 ↔ 다른 센터 화면 전환 */
+  if(window.applyMokpoMode) applyMokpoMode();
 }
 
 /* ── 페이지 전환 ── */
 function showPage(name){
   document.querySelectorAll('.page').forEach(function(p){ p.classList.remove('active'); });
   document.querySelectorAll('.sidenav-item').forEach(function(b){ b.classList.remove('active'); });
-  document.getElementById('page-'+name).classList.add('active');
+  /* 목포는 출항 전 점검 메뉴가 지정표 기반 등록 화면으로 바뀜 */
+  var pageName = (name==='inspection' && CENTER==='mokpo') ? 'mokpo' : name;
+  document.getElementById('page-'+pageName).classList.add('active');
   document.getElementById('nav-'+name).classList.add('active');
+  if(pageName==='mokpo' && window.MOKPO){
+    MOKPO.show();
+  }
   if(name==='schedule'){
     renderSchedule(schMonth);
   }
@@ -3619,5 +3668,6 @@ loadHolidays(SCH_YEAR); /* API에서 당해연도 공휴일 로드 */
 })();
 </script>
 <script src="schedule-image.js?v=20261031-1"></script>
+<script src="mokpo.js?v=20261201-1"></script>
 </body>
 </html>
