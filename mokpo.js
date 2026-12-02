@@ -383,7 +383,8 @@ function regBody(){
         '<span class="mk-people">'+(people.length?people.map(function(p){return '<span class="mk-p'+(p===S.me?' me':'')+'">'+esc(p)+'</span>';}).join(''):'<span class="mk-dim">근무자 없음</span>')+'</span>'+
         '<span class="mk-prog'+(total&&done>=total?' full':'')+'">'+done+' / '+total+'</span>'+
       '</div>'+
-      (isOpen?'<table class="mk-tbl"><thead><tr><th>시간</th><th>장소</th><th>선박</th><th>항로</th><th>운항</th><th>점검</th><th>보고서</th></tr></thead><tbody>'+rowsHtml+'</tbody></table>':'')+
+      (isOpen?'<div class="mk-tw"><table class="mk-tbl"><colgroup><col class="c-tm"><col class="c-pl"><col><col class="c-rt"><col class="c-st"><col class="c-ck"><col class="c-rp"><col class="c-nt"></colgroup>'+
+        '<thead><tr><th>시간</th><th>장소</th><th>선박</th><th>항로</th><th>운항</th><th>점검</th><th>보고서</th><th>비고</th></tr></thead><tbody>'+rowsHtml+'</tbody></table></div>':'')+
     '</div>';
   });
   return html;
@@ -397,7 +398,7 @@ function rowHtml(id,r,m,rec,checked){
   }
   var st;
   if(m.kind==='nodata') st='<span class="mk-dim">-</span>';
-  else if(m.kind==='none') st='<span class="mk-badge gray">운항계획 없음</span>';
+  else if(m.kind==='none') st='<span class="mk-badge gray" title="그 시간·항로에 등록된 출항 없음">계획없음</span>';
   else if(m.blocked) st='<span class="mk-badge red">'+esc(m.st)+'</span>'+(m.rs?'<div class="mk-sub">'+esc(m.rs)+'</div>':'');
   else st='<span class="mk-badge green">'+esc(m.st||'정상')+'</span>';
   var chk, rep;
@@ -413,7 +414,31 @@ function rowHtml(id,r,m,rec,checked){
     '<td>'+esc(r.place)+'</td>'+
     '<td><b>'+esc(shipName)+'</b>'+sub+'</td>'+
     '<td class="mk-dim">'+esc(m.route||'')+'</td>'+
-    '<td>'+st+'</td><td>'+chk+'</td><td>'+rep+'</td></tr>';
+    '<td>'+st+'</td><td>'+chk+'</td><td>'+rep+'</td>'+
+    '<td><input class="mk-note" data-act="note" data-id="'+esc(id)+'" value="'+esc(rec&&rec.note||'')+'" placeholder="미점검 사유" maxlength="100"'+
+      (rec&&rec.note&&rec.noteBy?' title="'+esc(rec.noteBy)+' 작성"':'')+'></td></tr>';
+}
+/* 체크·비고 기록의 공통 항목 (지정표 + 체크 순간의 실제 운항정보) */
+function baseRec(ds, info){
+  var m=info.m, r=info.r, hasM=(m.kind==='exact'||m.kind==='near');
+  return {date:ds, group:info.g.label, planTime:r.time, planShip:r.ship, place:r.place,
+          ship:hasM?m.ship:r.ship, time:hasM?m.time:r.time, route:hasM?m.route:'', next:!!r.next};
+}
+async function saveNote(id, el){
+  var ds=ymd(S.date), info=S.rowIndex[id];
+  if(!info) return;
+  var text=el.value.trim();
+  var recs=S.recs[ds]=S.recs[ds]||{};
+  var cur=recs[id];
+  if((cur&&cur.note||'')===text) return;
+  if(!S.me){ el.value=cur&&cur.note||''; askName(); return; }
+  var next = cur ? Object.assign({},cur) : Object.assign(baseRec(ds,info),{deleted:true});
+  next.note=text; next.noteBy=S.me; next.noteAt=new Date().toISOString();
+  recs[id]=next;
+  var ok=await cloudUpsert('mokpo_insp_'+ds+'_'+id, next);
+  if(!ok){ recs[id]=cur; el.value=cur&&cur.note||''; toast('비고 저장 실패 — 인터넷 연결을 확인해 주세요'); return; }
+  el.title=S.me+' 작성';
+  toast('비고 저장됨');
 }
 
 async function toggleCheck(id, el){
@@ -426,10 +451,8 @@ async function toggleCheck(id, el){
     if(cur.by!==S.me && !confirm(cur.by+'님이 체크한 항목입니다. 해제할까요?')){ el.checked=true; return; }
     next=Object.assign({},cur,{deleted:true, at:new Date().toISOString(), changedBy:S.me});
   } else {
-    var m=info.m, r=info.r, hasM=(m.kind==='exact'||m.kind==='near');
-    next={date:ds, group:info.g.label, planTime:r.time, planShip:r.ship, place:r.place,
-          ship:hasM?m.ship:r.ship, time:hasM?m.time:r.time, route:hasM?m.route:'',
-          next:!!r.next, by:S.me, report:1, at:new Date().toISOString()};
+    next=Object.assign(baseRec(ds,info),{by:S.me, report:1, at:new Date().toISOString()});
+    if(cur && cur.note){ next.note=cur.note; next.noteBy=cur.noteBy; next.noteAt=cur.noteAt; }
   }
   recs[id]=next; render();
   var ok=await cloudUpsert('mokpo_insp_'+ds+'_'+id, next);
@@ -654,6 +677,7 @@ function onClick(e){
 function onChange(e){
   var t=e.target, a=t.getAttribute && t.getAttribute('data-act');
   if(a==='check') toggleCheck(t.getAttribute('data-id'), t);
+  else if(a==='note') saveNote(t.getAttribute('data-id'), t);
   else if(a==='roster' && t.files && t.files[0]){ uploadRoster(t.files[0]); t.value=''; }
 }
 
@@ -665,7 +689,9 @@ window.MOKPO = {
     refresh();
     if(_timer) clearInterval(_timer);
     _timer=setInterval(function(){
-      if(CENTER==='mokpo' && el.classList.contains('active') && S.tab==='reg' && !document.hidden) refresh();
+      /* 비고를 입력하는 중에는 화면을 다시 그리지 않음 (입력 내용 보호) */
+      var typing=document.activeElement && el.contains(document.activeElement) && document.activeElement.tagName==='INPUT' && document.activeElement.type==='text';
+      if(CENTER==='mokpo' && el.classList.contains('active') && S.tab==='reg' && !document.hidden && !typing) refresh();
     }, 3*60*1000);
   },
   _parsePlan: parsePlan, _matchRow: matchRow, _parseRoster: parseRosterWorkbook, _state: S
@@ -715,6 +741,19 @@ css.textContent=[
 '.mk-sub{font-size:11px;color:var(--text3);margin-top:2px}',
 '.mk-sub.mk-warn{color:var(--amber)}',
 '.mk-tbl td:nth-child(2),.mk-tbl td:nth-child(4){white-space:nowrap}',
+'.mk-tbl{table-layout:fixed;min-width:860px}',
+'.mk-tw{overflow-x:auto}',
+'.mk-tbl col.c-tm{width:58px}.mk-tbl col.c-pl{width:92px}.mk-tbl col.c-rt{width:112px}',
+'.mk-tbl col.c-st{width:66px}.mk-tbl col.c-ck{width:74px}.mk-tbl col.c-rp{width:52px}.mk-tbl col.c-nt{width:28%}',
+'.mk-tbl th:nth-child(n+5),.mk-tbl td:nth-child(n+5){padding-left:6px;padding-right:6px}',
+'.mk-tbl td:nth-child(2),.mk-tbl td:nth-child(4){overflow:hidden;text-overflow:ellipsis}',
+'.mk-tbl td:nth-child(5) .mk-badge{font-size:10.5px;padding:2px 6px}',
+'.mk-tbl td:nth-child(5) .mk-sub{white-space:normal}',
+'.mk-chk{flex-direction:column;align-items:flex-start;gap:2px}',
+'.mk-by{font-size:11px;white-space:nowrap}',
+'.mk-note{width:100%;height:30px;border:1px solid var(--border);border-radius:var(--radius);padding:0 8px;font-family:var(--sans);font-size:12px;background:var(--surface)}',
+'.mk-note:focus{outline:none;border-color:var(--accent);box-shadow:0 0 0 2px var(--accent-light)}',
+'.mk-note:not(:placeholder-shown){border-color:var(--amber);background:var(--amber-light);color:var(--amber)}',
 '.mk-badge{white-space:nowrap;display:inline-block;font-size:11px;font-weight:600;padding:2px 8px;border-radius:100px}',
 '.mk-badge.green{background:var(--green-light);color:var(--green)}',
 '.mk-badge.red{background:var(--red);color:#fff}',
