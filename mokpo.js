@@ -346,23 +346,28 @@ function body(){
 /* ── 등록 화면 ── */
 function regBody(){
   var d=S.date, ds=ymd(d), rd=rosterDay(d), recs=S.recs[ds]||{};
-  var voy=S.voy[ds], voyNext=S.voy[ymd(addDays(d,1))];
+  var voy=S.voy[ds];
+  /* '익일' 출항(연장 B 01:00)은 그 출항 날짜 화면 맨 위에, 전날 근무자로 표시 */
+  var rdPrev=rosterDay(addDays(d,-1));
+  var isPrevShift=function(g){ return g.rows.length>0 && g.rows.every(function(r){ return r.next; }); };
   S.rowIndex={};
   var info=[];
   if(!S.roster[ymKey(d)]) info.push('<span class="mk-warn">'+(d.getMonth()+1)+'월 근무표가 없습니다 — 설정에서 근무편성표 엑셀을 올려 주세요.</span>');
   if(voy && voy.error) info.push('<span class="mk-warn">운항정보를 불러오지 못했습니다 ('+esc(voy.error)+') — 지정표 선명으로 표시합니다.</span>');
   else if(voy && voy.fetchedAt){ var fa=new Date(voy.fetchedAt); info.push('운항정보 '+pad(fa.getHours())+':'+pad(fa.getMinutes())+' 기준'); }
   var html='<div class="mk-info">'+info.join(' · ')+' <button class="btn btn-surface mk-sm" data-act="refresh">↻ 새로고침</button></div>';
-  var groups=S.plan.filter(function(g){ return groupVisible(g,d,rd); });
+  var groups=S.plan.filter(function(g){ return groupVisible(g,d,isPrevShift(g)?rdPrev:rd); });
+  groups=groups.filter(isPrevShift).concat(groups.filter(function(g){ return !isPrevShift(g); }));
   if(!groups.length) return html+'<div class="mk-empty">지정표가 비어 있습니다.</div>';
   groups.forEach(function(g){
-    var people=peopleFor(g,rd);
+    var prevShift=isPrevShift(g);
+    var people=peopleFor(g, prevShift?rdPrev:rd);
     var mine=S.me && people.indexOf(S.me)>=0;
     var rows=g.rows.filter(function(r){ return dayOk(r.days,d); });
     var done=0, total=0;
     var rowsHtml=rows.map(function(r){
       var id=g.key+'_'+r.time.replace(':','')+'_'+baseName(r.ship);
-      var m=matchRow(r, r.next?voyNext:voy);
+      var m=matchRow(r, voy);
       S.rowIndex[id]={g:g,r:r,m:m};
       var rec=recs[id]; var checked=rec && !rec.deleted;
       if(!(m.blocked)) total++;
@@ -374,7 +379,7 @@ function regBody(){
       '<div class="mk-card-hd" data-act="toggle" data-g="'+esc(g.key)+'">'+
         '<span class="mk-caret">'+(isOpen?'▾':'▸')+'</span>'+
         '<span class="mk-gl">'+esc(g.label)+'</span>'+
-        '<span class="mk-gt">'+esc(g.time)+'</span>'+
+        '<span class="mk-gt">'+esc(g.time)+(prevShift?'<br><span class="mk-dim">'+(addDays(d,-1).getMonth()+1)+'/'+addDays(d,-1).getDate()+' 근무</span>':'')+'</span>'+
         '<span class="mk-people">'+(people.length?people.map(function(p){return '<span class="mk-p'+(p===S.me?' me':'')+'">'+esc(p)+'</span>';}).join(''):'<span class="mk-dim">근무자 없음</span>')+'</span>'+
         '<span class="mk-prog'+(total&&done>=total?' full':'')+'">'+done+' / '+total+'</span>'+
       '</div>'+
@@ -404,7 +409,7 @@ function rowHtml(id,r,m,rec,checked){
     rep=checked?'<button class="mk-rep'+(rec.report===0?' no':'')+'" data-act="report" data-id="'+esc(id)+'">'+(rec.report===0?'무':'유')+'</button>':'';
   }
   return '<tr class="'+(m.blocked?'blocked':'')+(checked?' done':'')+'">'+
-    '<td class="mk-tm">'+(r.next?'<span class="mk-dim">익일</span> ':'')+esc(r.time)+'</td>'+
+    '<td class="mk-tm">'+esc(r.time)+'</td>'+
     '<td>'+esc(r.place)+'</td>'+
     '<td><b>'+esc(shipName)+'</b>'+sub+'</td>'+
     '<td class="mk-dim">'+esc(m.route||'')+'</td>'+
@@ -618,7 +623,7 @@ async function refresh(force){
     await loadRoster(d);
     if(S.tab==='reg'){
       var ds=ymd(d);
-      await Promise.all([loadVoyages(ds,force), loadVoyages(ymd(addDays(d,1)),force), loadDayRecs(ds)]);
+      await Promise.all([loadRoster(addDays(d,-1)), loadVoyages(ds,force), loadDayRecs(ds)]);
     } else if(S.tab==='person'||S.tab==='ship'){
       await loadMonthRecs(d);
     }
