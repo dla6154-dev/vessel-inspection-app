@@ -91,6 +91,7 @@ var S = {
   roster: {},        /* 'YYYY_MM' → payload | null */
   voy: {},           /* 'YYYYMMDD' → {items, fetchedAt} | {error} */
   recs: {},          /* 'YYYYMMDD' → {rowId: payload} */
+  extra: {},         /* 'YYYYMMDD' → {extraKey: payload} (추가 선박) */
   month: {},         /* 'YYYYMM' → {rowKey: payload} (집계용) */
   open: {},          /* 펼친 근무형태 */
   rowIndex: {},
@@ -189,6 +190,104 @@ function matchRow(row, voy){
           changed:!isNamed(v), blocked:/통제|비운/.test(v.st)};
 }
 
+/* 통제·비운항 사유: "기타/장기계선" → "기타(장기계선)", "선박검사" → "선박검사" */
+function reasonText(rs){
+  var parts=String(rs||'').split('/').map(function(s){ return s.trim(); }).filter(Boolean);
+  if(!parts.length) return '';
+  var main=parts[0], detail=parts.slice(1).join(', ');
+  return detail ? main+'('+detail+')' : main;
+}
+
+/* ── 추가 선박 ── */
+var EXTRA_G={key:'추가', label:'추가', time:'', codes:[], rows:[]};
+function extraRows(ds){
+  var e=S.extra[ds]||{};
+  return Object.keys(e).filter(function(k){ return e[k] && !e[k].deleted; }).map(function(k){
+    var p=e[k]; return {time:p.time, place:p.place||'', ship:p.ship, route:p.route, extraKey:k, days:'', next:false};
+  }).sort(function(a,b){ return toMin(a.time)-toMin(b.time); });
+}
+/* 추가 행은 고른 운항(시간+선명+항로)을 그대로 찾아 현재 상태를 보여 줌 */
+function matchExtra(r, voy){
+  if(!voy || voy.error) return {kind:'nodata'};
+  var v=(voy.items||[]).filter(function(x){ return toMin(x.tm)===toMin(r.time) && baseName(x.nm)===baseName(r.ship) && x.rt===r.route; })[0];
+  if(!v) return {kind:'none', route:r.route};
+  return {kind:'exact', ship:v.nm, time:fmtTm(v.tm), route:v.rt, port:v.op, st:v.st==='비운'?'비운항':v.st, rs:v.rs,
+          changed:false, blocked:/통제|비운/.test(v.st)};
+}
+/* 목포센터 담당 항로 (Supabase centers.selected_routes) — 못 불러오면 아래 기본값 */
+var MOKPO_ROUTES_DEFAULT=['우수영-상태동리','진도-서거차','진도-제주','진도-죽도','율목-진도','계마-안마','남강-가산','도초-목포','도초-우이',
+  '목포-상태동리','목포-상태서리','목포-외달','목포-율목','목포-홍도','목포-제주','북강-북강','송공-병풍','송공-흑산','송도-병풍',
+  '쉬미-가사','웅곡-신도','증도-자은','진리-재원','하의-도초','향화-낙월','향화-송이'];
+async function loadMokpoRoutes(){
+  if(S.routes) return S.routes;
+  try{
+    var res=await fetch(SB_URL+'/rest/v1/centers?select=selected_routes&center_name=eq.'+encodeURIComponent('목포센터'),{headers:sbHeaders()});
+    var j=await res.json();
+    var list=(j && j[0] && j[0].selected_routes) || [];
+    S.routes=list.length ? list : MOKPO_ROUTES_DEFAULT.slice();
+  }catch(e){ S.routes=MOKPO_ROUTES_DEFAULT.slice(); }
+  S.routes.sort(function(a,b){ return a.localeCompare(b,'ko'); });
+  return S.routes;
+}
+function routeMatches(q){
+  q=String(q||'').replace(/\s/g,'');
+  var all=S.routes||MOKPO_ROUTES_DEFAULT;
+  return q ? all.filter(function(r){ return r.replace(/\s/g,'').indexOf(q)>=0; }) : all.slice();
+}
+/* 입력할 때마다 항로 목록을 바로 걸러서 보여 줌 */
+function showRouteSug(){
+  var inp=document.getElementById('mkXRoute'), box=document.getElementById('mkXSug'); if(!inp||!box) return;
+  var list=routeMatches(inp.value);
+  box.innerHTML=list.length ? list.map(function(r){ return '<button type="button" class="mk-sug-i" data-act="x-pick" data-r="'+esc(r)+'">'+esc(r)+'</button>'; }).join('')
+                            : '<div class="mk-sug-none">일치하는 목포 항로가 없습니다</div>';
+  box.style.display='block';
+}
+function hideRouteSug(){ var box=document.getElementById('mkXSug'); if(box) box.style.display='none'; }
+function voyagesForRoute(text){
+  var voy=S.voy[ymd(S.date)], items=(voy&&voy.items)||[];
+  var q=String(text||'').replace(/\s/g,''); if(!q) return [];
+  var allowed=S.routes||MOKPO_ROUTES_DEFAULT;
+  items=items.filter(function(v){ return allowed.indexOf(v.rt)>=0; });   /* 목포센터 항로만 */
+  var list=items.filter(function(v){ return v.rt===q; });
+  if(!list.length) list=items.filter(function(v){ return String(v.rt||'').replace(/\s/g,'').indexOf(q)>=0; });
+  return list.slice().sort(function(a,b){ return toMin(a.tm)-toMin(b.tm) || String(a.rt).localeCompare(String(b.rt),'ko'); });
+}
+function fillVoySelect(){
+  var inp=document.getElementById('mkXRoute'), sel=document.getElementById('mkXVoy'); if(!inp||!sel) return;
+  var list=voyagesForRoute(inp.value);
+  S._xList=list;
+  sel.innerHTML = !inp.value.trim() ? '<option value="">항로를 먼저 입력하세요</option>' :
+    (list.length ? '<option value="">시간·선박 선택 ('+list.length+'건)</option>'+list.map(function(v,i){
+      return '<option value="'+i+'">'+fmtTm(v.tm)+'  '+esc(v.nm)+'  · '+esc(v.rt)+' · '+esc(v.op)+(v.st&&v.st!=='정상'?' ['+esc(v.st==='비운'?'비운항':v.st)+']':'')+'</option>';
+    }).join('') : '<option value="">그 항로의 운항이 없습니다</option>');
+}
+async function addExtra(){
+  if(!S.me){ askName(); return; }
+  var sel=document.getElementById('mkXVoy'), pl=document.getElementById('mkXPlace');
+  var v=(S._xList||[])[+sel.value];
+  if(sel.value==='' || !v){ toast('시간·선박을 선택해 주세요'); return; }
+  var place=pl.value.trim();
+  if(!place){ toast('장소를 입력해 주세요'); pl.focus(); return; }
+  var ds=ymd(S.date), k=String(v.tm).replace(':','').padStart(4,'0')+'_'+baseName(v.nm);
+  var ex=S.extra[ds]=S.extra[ds]||{};
+  if(ex[k] && !ex[k].deleted){ toast('이미 추가된 선박입니다'); return; }
+  var p={date:ds, time:fmtTm(v.tm), ship:v.nm, route:v.rt, op:v.op, place:place, by:S.me, at:new Date().toISOString()};
+  var cur=ex[k]; ex[k]=p; S.open['추가']=true; render();
+  var ok=await cloudUpsert('mokpo_extra_'+ds+'_'+k, p);
+  if(!ok){ ex[k]=cur; render(); toast('추가 실패 — 인터넷 연결을 확인해 주세요'); return; }
+  toast('추가됨: '+fmtTm(v.tm)+' '+v.nm);
+}
+async function delExtra(k){
+  var ds=ymd(S.date), ex=S.extra[ds]||{}, cur=ex[k]; if(!cur) return;
+  var id='추가_'+k, rec=(S.recs[ds]||{})[id];
+  if(rec && !rec.deleted){ toast('점검 체크를 먼저 해제해 주세요'); return; }
+  if(!confirm(cur.time+' '+cur.ship+' 을(를) 추가 목록에서 뺄까요?')) return;
+  var next=Object.assign({},cur,{deleted:true, delBy:S.me||'', delAt:new Date().toISOString()});
+  ex[k]=next; render();
+  var ok=await cloudUpsert('mokpo_extra_'+ds+'_'+k, next);
+  if(!ok){ ex[k]=cur; render(); toast('삭제 실패 — 인터넷 연결을 확인해 주세요'); }
+}
+
 /* ── 서버 ── */
 async function fetchLike(prefix){
   var out=[], offset=0;
@@ -240,6 +339,15 @@ async function loadDayRecs(ds){
   var m={};
   rows.forEach(function(r){ m[r.key.slice(('mokpo_insp_'+ds+'_').length)]=r.payload; });
   S.recs[ds]=m;
+  return m;
+}
+/* 지정표 외에 그날 추가한 선박 (한 행 = 한 키) */
+async function loadExtras(ds){
+  var pre='mokpo_extra_'+ds+'_';
+  var rows=await fetchLike(pre);
+  var m={};
+  rows.forEach(function(r){ if(r.key.indexOf(pre)===0) m[r.key.slice(pre.length)]=r.payload; });
+  S.extra[ds]=m;
   return m;
 }
 async function loadMonthRecs(d){
@@ -415,9 +523,44 @@ function regBody(){
         '<thead><tr><th>시간</th><th>장소</th><th>선박</th><th>항로</th><th>운항</th><th>점검</th><th>보고서</th><th>비고</th></tr></thead><tbody>'+rowsHtml+'</tbody></table></div>':'')+
     '</div>';
   });
+  html+=extraCard(d, recs, voy);
   return html;
 }
-function rowHtml(id,r,m,rec,checked){
+/* '추가' 근무: 그날 지정표 외 선박을 항로 → 시간·선박 선택 → 장소 입력으로 추가 */
+function extraCard(d, recs, voy){
+  var ds=ymd(d), rows=extraRows(ds), done=0, total=0;
+  var rowsHtml=rows.map(function(r){
+    var id='추가_'+r.extraKey, m=matchExtra(r, voy);
+    S.rowIndex[id]={g:EXTRA_G, r:r, m:m};
+    var rec=recs[id], checked=rec && !rec.deleted;
+    if(!m.blocked) total++;
+    if(checked) done++;
+    return rowHtml(id,r,m,rec,checked,r.extraKey);
+  }).join('');
+  if(!S.open.hasOwnProperty('추가')) S.open['추가']=rows.length>0;
+  var isOpen = S.open['추가'];
+  return '<div class="mk-card mk-xcard">'+
+    '<div class="mk-card-hd" data-act="toggle" data-g="추가">'+
+      '<span class="mk-caret">'+(isOpen?'▾':'▸')+'</span>'+
+      '<span class="mk-gl">추가</span><span class="mk-gt"></span>'+
+      '<span class="mk-people"><span class="mk-dim">지정표 외 선박 · 누구나 추가 가능</span></span>'+
+      '<span class="mk-prog'+(total&&done>=total?' full':'')+'">'+done+' / '+total+'</span>'+
+    '</div>'+
+    (isOpen ?
+      (rows.length?'<div class="mk-tw"><table class="mk-tbl"><colgroup><col class="c-tm"><col class="c-pl"><col><col class="c-rt"><col class="c-st"><col class="c-ck"><col class="c-rp"><col class="c-nt"></colgroup>'+
+        '<thead><tr><th>시간</th><th>장소</th><th>선박</th><th>항로</th><th>운항</th><th>점검</th><th>보고서</th><th>비고</th></tr></thead><tbody>'+rowsHtml+'</tbody></table></div>':'')+
+      '<div class="mk-add">'+
+        '<span class="mk-xwrap"><input id="mkXRoute" placeholder="항로 입력 (예: 홍도)" autocomplete="off">'+
+        '<div id="mkXSug" class="mk-sug"></div></span>'+
+        '<select id="mkXVoy"><option value="">항로를 먼저 입력하세요</option></select>'+
+        '<input id="mkXPlace" placeholder="장소 (직접 입력)" maxlength="30" autocomplete="off">'+
+        '<button class="btn btn-surface mk-sm" data-act="x-add">＋ 추가</button>'+
+        (voy && voy.error ? '<span class="mk-warn">운항정보가 없어 추가할 수 없습니다</span>' : '')+
+      '</div>'
+    : '')+
+  '</div>';
+}
+function rowHtml(id,r,m,rec,checked,extraKey){
   var shipName = (m.kind==='exact'||m.kind==='near') ? m.ship : r.ship;
   var sub='';
   if(m.kind==='exact'||m.kind==='near'){
@@ -427,19 +570,23 @@ function rowHtml(id,r,m,rec,checked){
   var st;
   if(m.kind==='nodata') st='<span class="mk-dim">-</span>';
   else if(m.kind==='none') st='<span class="mk-badge gray" title="그 시간·항로에 등록된 출항 없음">계획없음</span>';
-  else if(m.blocked) st='<span class="mk-badge red">'+esc(m.st)+'</span>'+(m.rs?'<div class="mk-sub">'+esc(m.rs)+'</div>':'');
+  var nonOp = m.blocked && /비운/.test(m.st||'');
+  var why = m.blocked ? reasonText(m.rs) : '';
+  if(m.kind==='nodata'||m.kind==='none'){ /* 위에서 정함 */ }
+  else if(nonOp) st='<span class="mk-badge green">비운항</span>'+(why?'<div class="mk-sub">[사유:'+esc(why)+']</div>':'');
+  else if(m.blocked) st='<span class="mk-badge red">통제</span>'+(why?'<div class="mk-sub">[사유:'+esc(why)+']</div>':'');
   else st='<span class="mk-badge green">'+esc(m.st||'정상')+'</span>';
   var chk, rep;
   if(m.blocked && !checked){
-    chk='<span class="mk-dim">통제</span>'; rep='';
+    chk='<span class="mk-dim">'+(nonOp?'비운항':'통제')+'</span>'; rep='';
   } else {
     chk='<label class="mk-chk"><input type="checkbox" data-act="check" data-id="'+esc(id)+'"'+(checked?' checked':'')+'>'+
         (checked?'<span class="mk-by'+(rec.by===S.me?' me':'')+'">'+esc(rec.by)+'</span>':'')+'</label>';
     rep=checked?'<button class="mk-rep'+(rec.report===0?' no':'')+'" data-act="report" data-id="'+esc(id)+'">'+(rec.report===0?'무':'유')+'</button>':'';
   }
-  return '<tr class="'+(m.blocked?'blocked':'')+(checked?' done':'')+'">'+
+  return '<tr class="'+(m.blocked?(nonOp?'nonop':'blocked'):'')+(checked?' done':'')+'">'+
     '<td class="mk-tm">'+esc(r.time)+'</td>'+
-    '<td>'+esc(r.place)+'</td>'+
+    '<td>'+esc(r.place)+(extraKey&&!checked?'<button class="mk-x" data-act="x-del" data-k="'+esc(extraKey)+'" title="추가 목록에서 빼기">✕</button>':'')+'</td>'+
     '<td><b>'+esc(shipName)+'</b>'+sub+'</td>'+
     '<td class="mk-dim">'+esc(m.route||'')+'</td>'+
     '<td>'+st+'</td><td>'+chk+'</td><td>'+rep+'</td>'+
@@ -514,6 +661,10 @@ function dayRows(d){
       out.push({id:id,g:g,r:r,m:matchRow(r,voy),rec:rec,checked:!!(rec&&!rec.deleted),prev:prev,seq:seq++});
     });
   });
+  extraRows(ds).forEach(function(r){
+    var id='추가_'+r.extraKey, rec=recs[id];
+    out.push({id:id,g:EXTRA_G,r:r,m:matchExtra(r,voy),rec:rec,checked:!!(rec&&!rec.deleted),prev:false,seq:seq++});
+  });
   out.sort(function(a,b){ return (b.prev-a.prev) || (toMin(a.r.time)-toMin(b.r.time)) || (a.seq-b.seq); });
   return out;
 }
@@ -529,7 +680,6 @@ function reportShipLabel(x){
   var label;
   if(aliases(plan).length>2 && !/^섬사랑/.test(plan)) label=baseName(plan)+' - '+(hasM||x.checked ? real : '');   /* 초쾌속선 - 썬라이즈 */
   else label=real + (ELEC_SHIPS.indexOf(real)>=0 ? '(전산화)' : '');
-  if(m.blocked && !x.checked) label+=' ['+(m.st||'통제')+']';
   return label;
 }
 function reportHtml(d){
@@ -541,7 +691,17 @@ function reportHtml(d){
       var s=esc(by)+'('+cnt[by]+')';
       if(x.rec.report===0) xx=s; else o=s;
     }
-    return '<tr><td>'+(i+1)+'</td><td>'+esc(x.r.time)+'</td><td class="sh">'+esc(reportShipLabel(x))+'</td><td>'+o+'</td><td>'+xx+'</td></tr>';
+    var docs='<td>'+o+'</td><td>'+xx+'</td>';
+    if(!x.checked && !x.m.blocked && x.rec && x.rec.note){   /* 점검 안 한 행: 미점검(비고) */
+      docs='<td colspan="2" class="mi">미점검('+esc(x.rec.note)+')</td>';
+    }
+    if(x.m.blocked && !x.checked){
+      var nonOp=/비운/.test(x.m.st||'');   /* 비운항 = 초록, 통제 = 빨강 */
+      var why=reasonText(x.m.rs);
+      docs='<td colspan="2" class="'+(nonOp?'nv':'ct')+'">'+(nonOp?'비운항':'통제')+(why?' <span class="rs">[사유:'+esc(why)+']</span>':'')+'</td>';
+    }
+    var ctl = x.m.blocked && !/비운/.test(x.m.st||''), nvr = x.m.blocked && !ctl;   /* 통제 = 연한 빨강, 비운항 = 연한 초록 */
+    return '<tr'+(ctl?' class="ctl"':nvr?' class="nvr"':'')+'><td>'+(i+1)+'</td><td>'+esc(x.r.time)+'</td><td class="sh">'+esc(reportShipLabel(x))+'</td>'+docs+'</tr>';
   });
   for(var i=rows.length;i<Math.max(30,rows.length);i++) trs.push('<tr><td>'+(i+1)+'</td><td></td><td></td><td></td><td></td></tr>');
   return '<!doctype html><html><head><meta charset="utf-8"><title>출항 전 여객선 안전점검 보고서 '+ymd(d)+'</title><style>'+
@@ -552,6 +712,9 @@ function reportHtml(d){
     'table{width:100%;border-collapse:collapse;table-layout:fixed}'+
     'th,td{border:1px solid #000;text-align:center;font-size:11.5pt;height:6.4mm;padding:0 2px;white-space:nowrap;overflow:hidden}'+
     'th{font-weight:normal;font-size:13pt}td.sh{font-size:11pt}'+
+    'tr.ctl td{background:#fde4e4}tr.nvr td{background:#e3f6e8}td.ct{color:#d00000;font-weight:bold}'+
+    'td.ct,td.nv,td.mi{white-space:normal;line-height:1.15}td.mi{font-size:10pt}td .rs{font-size:9.5pt;font-weight:normal}td.nv{color:#008a2e;font-weight:bold}'+
+    '*{-webkit-print-color-adjust:exact;print-color-adjust:exact}'+
     '.ft{text-align:center;font-size:17pt;font-weight:bold;margin-top:6mm}'+
     'body,table{page-break-inside:avoid}'+
     '</style></head><body>'+
@@ -759,7 +922,7 @@ async function refresh(force){
     await loadRoster(d);
     if(S.tab==='reg'){
       var ds=ymd(d);
-      await Promise.all([loadRoster(addDays(d,-1)), loadVoyages(ds,force), loadDayRecs(ds)]);
+      await Promise.all([loadRoster(addDays(d,-1)), loadVoyages(ds,force), loadDayRecs(ds), loadExtras(ds), loadMokpoRoutes()]);
     } else if(S.tab==='person'||S.tab==='ship'){
       await loadMonthRecs(d);
     }
@@ -769,6 +932,7 @@ async function refresh(force){
 }
 
 function onClick(e){
+  if(!e.target.closest('.mk-xwrap')) hideRouteSug();
   var t=e.target.closest('[data-act]'); if(!t || t.tagName==='INPUT') return;
   var a=t.getAttribute('data-act');
   if(a==='tab'){ S.tab=t.getAttribute('data-tab'); refresh(); }
@@ -782,6 +946,9 @@ function onClick(e){
   else if(a==='toggle'){ var k=t.getAttribute('data-g'); var cur=S.open.hasOwnProperty(k)?S.open[k]:!!t.closest('.mine'); S.open[k]=!cur; render(); }
   else if(a==='report'){ toggleReport(t.getAttribute('data-id')); }
   else if(a==='print'){ printReport(S.date); }
+  else if(a==='x-pick'){ var ri=document.getElementById('mkXRoute'); ri.value=t.getAttribute('data-r'); hideRouteSug(); fillVoySelect(); document.getElementById('mkXVoy').focus(); }
+  else if(a==='x-add'){ addExtra(); }
+  else if(a==='x-del'){ delExtra(t.getAttribute('data-k')); }
   else if(a==='name'){ askName(); }
   else if(a==='xls-person'){ exportPerson(); }
   else if(a==='xls-ship'){ exportShip(); }
@@ -792,6 +959,7 @@ function onChange(e){
   var t=e.target, a=t.getAttribute && t.getAttribute('data-act');
   if(a==='check') toggleCheck(t.getAttribute('data-id'), t);
   else if(a==='note') saveNote(t.getAttribute('data-id'), t);
+  else if(a==='x-route') fillVoySelect();
   else if(a==='roster' && t.files && t.files[0]){ uploadRoster(t.files[0]); t.value=''; }
 }
 
@@ -799,12 +967,24 @@ var _bound=false, _timer=null;
 window.MOKPO = {
   show: function(){
     var el=root(); if(!el) return;
-    if(!_bound){ el.addEventListener('click',onClick); el.addEventListener('change',onChange); _bound=true; }
+    if(!_bound){
+      el.addEventListener('click',onClick); el.addEventListener('change',onChange);
+      el.addEventListener('input',function(e){ if(e.target.id==='mkXRoute'){ showRouteSug(); fillVoySelect(); } });
+      el.addEventListener('focusin',function(e){ if(e.target.id==='mkXRoute') showRouteSug(); });
+      el.addEventListener('keydown',function(e){
+        if(e.target.id!=='mkXRoute') return;
+        if(e.key==='Escape') hideRouteSug();
+        if(e.key==='Enter'){ var f=document.querySelector('#mkXSug .mk-sug-i'); if(f){ e.preventDefault(); f.click(); } }
+      });
+      _bound=true;
+    }
     refresh();
     if(_timer) clearInterval(_timer);
     _timer=setInterval(function(){
       /* 비고를 입력하는 중에는 화면을 다시 그리지 않음 (입력 내용 보호) */
-      var typing=document.activeElement && el.contains(document.activeElement) && document.activeElement.tagName==='INPUT' && document.activeElement.type==='text';
+      var ae=document.activeElement;
+      var typing=(ae && el.contains(ae) && (ae.tagName==='SELECT' || (ae.tagName==='INPUT' && ae.type==='text'))) ||
+                 !!((document.getElementById('mkXRoute')||{}).value);   /* 추가 입력 중이면 보류 */
       if(CENTER==='mokpo' && el.classList.contains('active') && S.tab==='reg' && !document.hidden && !typing) refresh();
     }, 3*60*1000);
   },
@@ -850,7 +1030,8 @@ css.textContent=[
 '.mk-tbl th{font-size:11px;font-weight:500;color:var(--text3);text-align:left;padding:6px 12px;background:var(--bg)}',
 '.mk-tbl td{padding:9px 12px;border-top:1px solid var(--border);vertical-align:middle;font-size:13px}',
 '.mk-tbl tr.done td{background:#f7fbf8}',
-'.mk-tbl tr.blocked td{background:var(--red-light);color:var(--text2)}',
+'.mk-tbl tr.blocked td{background:#fde2e2;color:var(--text2)}',
+'.mk-tbl tr.nonop td{background:#e3f6e8;color:var(--text2)}',
 '.mk-tm{font-family:var(--mono);white-space:nowrap}',
 '.mk-sub{font-size:11px;color:var(--text3);margin-top:2px}',
 '.mk-sub.mk-warn{color:var(--amber)}',
@@ -865,6 +1046,15 @@ css.textContent=[
 '.mk-tbl td:nth-child(5) .mk-sub{white-space:normal}',
 '.mk-chk{flex-direction:column;align-items:flex-start;gap:2px}',
 '.mk-by{font-size:11px;white-space:nowrap}',
+'.mk-add{display:flex;gap:6px;flex-wrap:wrap;align-items:center;padding:10px 12px;border-top:1px solid var(--border);background:var(--surface2,#f7f7f8)}',
+'.mk-add input,.mk-add select{height:30px;border:1px solid var(--border);border-radius:var(--radius);padding:0 8px;font-family:var(--sans);font-size:12px;background:var(--surface)}',
+'.mk-xwrap{position:relative;display:inline-block}.mk-card.mk-xcard{overflow:visible;margin-bottom:260px}',
+'.mk-sug{display:none;position:absolute;left:0;top:32px;z-index:50;width:200px;max-height:240px;overflow-y:auto;background:var(--surface,#fff);border:1px solid var(--border);border-radius:var(--radius);box-shadow:0 6px 18px rgba(0,0,0,.12)}',
+'.mk-sug-i{display:block;width:100%;text-align:left;border:0;background:none;padding:6px 10px;font-family:var(--sans);font-size:12px;cursor:pointer}',
+'.mk-sug-i:hover,.mk-sug-i:first-child{background:var(--accent-light,#eef3ff)}',
+'.mk-sug-none{padding:8px 10px;font-size:12px;color:var(--text3,#999)}',
+'.mk-add #mkXRoute{width:170px}.mk-add #mkXVoy{min-width:260px;max-width:100%}.mk-add #mkXPlace{width:150px}',
+'.mk-x{border:0;background:none;color:var(--text3,#999);cursor:pointer;font-size:12px;padding:0 4px;margin-left:4px}.mk-x:hover{color:var(--red,#d00)}',
 '.mk-note{width:100%;height:30px;border:1px solid var(--border);border-radius:var(--radius);padding:0 8px;font-family:var(--sans);font-size:12px;background:var(--surface)}',
 '.mk-note:focus{outline:none;border-color:var(--accent);box-shadow:0 0 0 2px var(--accent-light)}',
 '.mk-note:not(:placeholder-shown){border-color:var(--amber);background:var(--amber-light);color:var(--amber)}',
