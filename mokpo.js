@@ -380,7 +380,10 @@ function regBody(){
   if(!S.roster[ymKey(d)]) info.push('<span class="mk-warn">'+(d.getMonth()+1)+'월 근무표가 없습니다 — 설정에서 근무편성표 엑셀을 올려 주세요.</span>');
   if(voy && voy.error) info.push('<span class="mk-warn">운항정보를 불러오지 못했습니다 ('+esc(voy.error)+') — 지정표 선명으로 표시합니다.</span>');
   else if(voy && voy.fetchedAt){ var fa=new Date(voy.fetchedAt); info.push('운항정보 '+pad(fa.getHours())+':'+pad(fa.getMinutes())+' 기준'); }
-  var html='<div class="mk-info">'+info.join(' · ')+' <button class="btn btn-surface mk-sm" data-act="refresh">↻ 새로고침</button></div>';
+  var pg=dayProgress(dayRows(d));
+  var html='<div class="mk-info">'+info.join(' · ')+' <button class="btn btn-surface mk-sm" data-act="refresh">↻ 새로고침</button>'+
+    ' <span class="mk-prog'+(pg.complete?' full':'')+'">전체 '+pg.done+' / '+pg.total+'</span>'+
+    ' <button class="btn btn-surface mk-sm" data-act="print">🖨 보고서 출력</button></div>';
   var groups=S.plan.filter(function(g){ return groupVisible(g,d,isPrevShift(g)?rdPrev:rd); });
   groups=groups.filter(isPrevShift).concat(groups.filter(function(g){ return !isPrevShift(g); }));
   if(!groups.length) return html+'<div class="mk-empty">지정표가 비어 있습니다.</div>';
@@ -464,6 +467,7 @@ async function saveNote(id, el){
   if(!ok){ recs[id]=cur; el.value=cur&&cur.note||''; toast('비고 저장 실패 — 인터넷 연결을 확인해 주세요'); return; }
   el.title=S.me+' 작성';
   toast('비고 저장됨');
+  maybeAutoPrint();
 }
 
 async function toggleCheck(id, el){
@@ -481,7 +485,8 @@ async function toggleCheck(id, el){
   }
   recs[id]=next; render();
   var ok=await cloudUpsert('mokpo_insp_'+ds+'_'+id, next);
-  if(!ok){ recs[id]=cur; render(); toast('저장 실패 — 인터넷 연결을 확인해 주세요'); }
+  if(!ok){ recs[id]=cur; render(); toast('저장 실패 — 인터넷 연결을 확인해 주세요'); return; }
+  maybeAutoPrint();
 }
 async function toggleReport(id){
   var ds=ymd(S.date), recs=S.recs[ds]||{}, cur=recs[id];
@@ -490,6 +495,90 @@ async function toggleReport(id){
   recs[id]=next; render();
   var ok=await cloudUpsert('mokpo_insp_'+ds+'_'+id, next);
   if(!ok){ recs[id]=cur; render(); toast('저장 실패 — 인터넷 연결을 확인해 주세요'); }
+}
+
+/* ── 일일 보고서 (출항 전 여객선 안전점검 보고서) ── */
+/* 보고서에 '(전산화)'로 표시할 선박 (호 제외 선명) */
+var ELEC_SHIPS=['퀸제누비아','퀸제누비아2','천사1','천사3','퍼스트엔젤','뉴드림','슬로시티5','섬사랑6','섬사랑10','섬사랑13','해진고속카페리','퀸메리','뉴퀸'];
+/* 등록 화면과 같은 기준으로 그날의 행 목록을 만든다 (01:00 익일 출항 먼저, 나머지는 시간순) */
+function dayRows(d){
+  var ds=ymd(d), recs=S.recs[ds]||{}, voy=S.voy[ds], rd=rosterDay(d), rdPrev=rosterDay(addDays(d,-1));
+  var isPrevShift=function(g){ return g.rows.length>0 && g.rows.every(function(r){ return r.next; }); };
+  var out=[], seq=0;
+  S.plan.forEach(function(g){
+    var prev=isPrevShift(g);
+    if(!groupVisible(g,d,prev?rdPrev:rd)) return;
+    g.rows.filter(function(r){ return dayOk(r.days,d); }).forEach(function(r){
+      var id=g.key+'_'+r.time.replace(':','')+'_'+baseName(r.ship);
+      var rec=recs[id];
+      out.push({id:id,g:g,r:r,m:matchRow(r,voy),rec:rec,checked:!!(rec&&!rec.deleted),prev:prev,seq:seq++});
+    });
+  });
+  out.sort(function(a,b){ return (b.prev-a.prev) || (toMin(a.r.time)-toMin(b.r.time)) || (a.seq-b.seq); });
+  return out;
+}
+/* 완료 = 모든 행이 체크됐거나, 통제·비운항이거나, 비고(미점검 사유)가 적혀 있음 */
+function dayProgress(rows){
+  var done=rows.filter(function(x){ return x.checked || x.m.blocked || (x.rec && x.rec.note); }).length;
+  return {done:done, total:rows.length, complete:rows.length>0 && done>=rows.length};
+}
+function reportShipLabel(x){
+  var m=x.m, hasM=(m.kind==='exact'||m.kind==='near');
+  var real=baseName(x.checked && x.rec.ship ? x.rec.ship : (hasM ? m.ship : x.r.ship));
+  var plan=x.r.ship;
+  var label;
+  if(aliases(plan).length>2 && !/^섬사랑/.test(plan)) label=baseName(plan)+' - '+(hasM||x.checked ? real : '');   /* 초쾌속선 - 썬라이즈 */
+  else label=real + (ELEC_SHIPS.indexOf(real)>=0 ? '(전산화)' : '');
+  if(m.blocked && !x.checked) label+=' ['+(m.st||'통제')+']';
+  return label;
+}
+function reportHtml(d){
+  var rows=dayRows(d), cnt={};
+  var trs=rows.map(function(x,i){
+    var o='', xx='';
+    if(x.checked){
+      var by=x.rec.by||'(미상)'; cnt[by]=(cnt[by]||0)+1;
+      var s=esc(by)+'('+cnt[by]+')';
+      if(x.rec.report===0) xx=s; else o=s;
+    }
+    return '<tr><td>'+(i+1)+'</td><td>'+esc(x.r.time)+'</td><td class="sh">'+esc(reportShipLabel(x))+'</td><td>'+o+'</td><td>'+xx+'</td></tr>';
+  });
+  for(var i=rows.length;i<Math.max(30,rows.length);i++) trs.push('<tr><td>'+(i+1)+'</td><td></td><td></td><td></td><td></td></tr>');
+  return '<!doctype html><html><head><meta charset="utf-8"><title>출항 전 여객선 안전점검 보고서 '+ymd(d)+'</title><style>'+
+    '@page{size:A4 portrait;margin:14mm 16mm}'+
+    'body{font-family:"Malgun Gothic","맑은 고딕",sans-serif;color:#000;margin:0}'+
+    'h1{text-align:center;font-size:24pt;letter-spacing:6px;margin:3mm 0 7mm;text-decoration:underline;text-underline-offset:6px}'+
+    '.dt{text-align:right;font-size:17pt;font-weight:bold;margin:0 4mm 4mm 0}'+
+    'table{width:100%;border-collapse:collapse;table-layout:fixed}'+
+    'th,td{border:1px solid #000;text-align:center;font-size:11.5pt;height:6.4mm;padding:0 2px;white-space:nowrap;overflow:hidden}'+
+    'th{font-weight:normal;font-size:13pt}td.sh{font-size:11pt}'+
+    '.ft{text-align:center;font-size:17pt;font-weight:bold;margin-top:6mm}'+
+    'body,table{page-break-inside:avoid}'+
+    '</style></head><body>'+
+    '<h1>출항 전 여객선 안전점검 보고서</h1>'+
+    '<div class="dt">'+d.getFullYear()+'년 '+(d.getMonth()+1)+'월 '+d.getDate()+'일</div>'+
+    '<table><colgroup><col style="width:9%"><col style="width:16%"><col style="width:33%"><col style="width:21%"><col style="width:21%"></colgroup>'+
+    '<thead><tr><th rowspan="2">연번</th><th rowspan="2">시간</th><th rowspan="2">선박</th><th colspan="2">출항 전 점검 서류</th></tr>'+
+    '<tr><th>O</th><th>X</th></tr></thead><tbody>'+trs.join('')+'</tbody></table>'+
+    '<div class="ft">목포운항관리센터</div></body></html>';
+}
+function printReport(d){
+  var old=document.getElementById('mkPrintFrame'); if(old) old.remove();
+  var f=document.createElement('iframe');
+  f.id='mkPrintFrame'; f.style.cssText='position:fixed;right:0;bottom:0;width:0;height:0;border:0;visibility:hidden';
+  document.body.appendChild(f);
+  var doc=f.contentWindow.document; doc.open(); doc.write(reportHtml(d)); doc.close();
+  setTimeout(function(){ try{ f.contentWindow.focus(); f.contentWindow.print(); }catch(e){ toast('인쇄 창을 열지 못했습니다'); } }, 300);
+}
+/* 이 컴퓨터에서 한 체크·비고로 그날이 모두 끝나면 한 번 자동 출력 */
+function maybeAutoPrint(){
+  var d=S.date, ds=ymd(d);
+  if(ds < ymd(addDays(startOfDay(new Date()),-1))) return;   /* 지난 날짜를 고칠 때는 자동 출력 안 함 */
+  if(!dayProgress(dayRows(d)).complete) return;
+  var k='mokpo_printed_'+ds;
+  try{ if(localStorage.getItem(k)) return; localStorage.setItem(k,new Date().toISOString()); }catch(e){}
+  toast('오늘 점검이 모두 끝났습니다 — 보고서를 출력합니다');
+  printReport(d);
 }
 
 /* ── 집계 ── */
@@ -692,6 +781,7 @@ function onClick(e){
   else if(a==='refresh'){ refresh(true); }
   else if(a==='toggle'){ var k=t.getAttribute('data-g'); var cur=S.open.hasOwnProperty(k)?S.open[k]:!!t.closest('.mine'); S.open[k]=!cur; render(); }
   else if(a==='report'){ toggleReport(t.getAttribute('data-id')); }
+  else if(a==='print'){ printReport(S.date); }
   else if(a==='name'){ askName(); }
   else if(a==='xls-person'){ exportPerson(); }
   else if(a==='xls-ship'){ exportShip(); }
@@ -718,7 +808,7 @@ window.MOKPO = {
       if(CENTER==='mokpo' && el.classList.contains('active') && S.tab==='reg' && !document.hidden && !typing) refresh();
     }, 3*60*1000);
   },
-  _parsePlan: parsePlan, _matchRow: matchRow, _parseRoster: parseRosterWorkbook, _state: S
+  _parsePlan: parsePlan, _matchRow: matchRow, _reportHtml: reportHtml, _parseRoster: parseRosterWorkbook, _state: S
 };
 
 /* 목포 선택 시 상단 버튼 숨기고 등록 화면으로 */
