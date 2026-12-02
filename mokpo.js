@@ -66,6 +66,22 @@ var DEFAULT_PLAN_TEXT = [
 '01:00 | 국제터미널 | 퀸제누비아 | 익일'
 ].join('\n');
 
+/* 개인 집계·엑셀·이름 선택에 쓰는 목포 운항관리센터 직원 순서
+   (센터장 → 차석 → 책임 → 선임 → 주임 → 운항관리자 → 통신직 → 부장) */
+var STAFF_ORDER = [
+  '정일영','김한주','정병희','김진환','송의연','박수진','김주인','공석표','장수호','임현우',
+  '권혁','정주용','차문태','손다윗','정진일','서종성','정채석','홍성욱',
+  '박상현','정제상','진충열','황지연','박종훈','송광원','강인석','김상초'
+];
+/* 명단에 있는 이름은 명단 순서, 없는 이름은 그 뒤에 근무표 순서 → 가나다순 */
+function sortByStaffOrder(names, rosterNames){
+  var rank=function(n){
+    var i=STAFF_ORDER.indexOf(n); if(i>=0) return i;
+    var j=rosterNames.indexOf(n); return j>=0 ? 1000+j : 100000;
+  };
+  return uniq(names).sort(function(a,b){ return rank(a)-rank(b) || a.localeCompare(b,'ko'); });
+}
+
 /* ── 상태 ── */
 var S = {
   date: startOfDay(new Date()),
@@ -484,8 +500,7 @@ function monthStats(){
     ship[sn][day]=(ship[sn][day]||0)+1;
   });
   var r=S.roster[ymKey(d)];
-  var order=(r&&r.names)?r.names.slice():[];
-  var people=order.filter(function(n){return person[n];}).concat(Object.keys(person).filter(function(n){return order.indexOf(n)<0;}));
+  var people=sortByStaffOrder(Object.keys(person), (r&&r.names)||[]);
   return {nDays:nDays, person:person, people:people, ship:ship, ships:Object.keys(ship).sort(function(a,b){return a.localeCompare(b,'ko');})};
 }
 function personBody(){
@@ -614,7 +629,7 @@ async function savePlan(text){
 /* ── 이름 등록 ── */
 function askName(){
   var r=S.roster[ymKey(S.date)];
-  var names=(r&&r.names)||[];
+  var names=sortByStaffOrder((r&&r.names)||[], (r&&r.names)||[]);
   var ov=document.createElement('div');
   ov.className='mk-ov';
   ov.innerHTML='<div class="mk-dlg"><div class="section-title">이 컴퓨터 사용자</div>'+
