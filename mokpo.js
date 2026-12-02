@@ -220,7 +220,7 @@ async function loadRoster(d){
   if(S.roster.hasOwnProperty(k)) return S.roster[k];
   var row=null;
   try{ row=await cloudFetch('mokpo_roster_'+k); }catch(e){}
-  S.roster[k]=(row && row.payload) ? row.payload : null;
+  S.roster[k]=(row && row.payload) ? cleanRoster(row.payload) : null;
   return S.roster[k];
 }
 async function loadVoyages(ds, force){
@@ -280,7 +280,16 @@ function excelSerialToDate(v){
 }
 function splitNames(v){
   return String(v==null?'':v).split(/[\n\r,\/·]+/).map(function(x){return x.replace(/\(.*?\)/g,'').trim();})
-    .filter(function(x){ return x && !/^\d+$/.test(x) && x.length<=6; });
+    .filter(isPersonName);
+}
+/* 사람 이름은 한글 2~5자만 인정 (O, ok 같은 표시 문자 제외) */
+function isPersonName(x){ return /^[가-힣]{2,5}$/.test(String(x||'').trim()); }
+function cleanRoster(p){
+  if(!p) return p;
+  p.names=(p.names||[]).filter(isPersonName);
+  Object.keys(p.days||{}).forEach(function(d){ var rec=p.days[d]||{};
+    Object.keys(rec).forEach(function(c){ rec[c]=(rec[c]||[]).filter(isPersonName); if(!rec[c].length) delete rec[c]; }); });
+  return p;
 }
 function parseRosterWorkbook(wb, fileName){
   var ws=wb.Sheets[wb.SheetNames[0]];
