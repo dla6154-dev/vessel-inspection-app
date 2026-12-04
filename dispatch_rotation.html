@@ -64,6 +64,7 @@ header.top .meta{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
 .dday{font-family:var(--font-num);font-weight:600;font-size:12px;white-space:nowrap}
 .dday.soon{color:var(--warn)} .dday.over{color:var(--danger)}
 .slot-next{font-size:12px;color:var(--muted)}
+.site-note{font-size:12px;font-weight:600;color:var(--sc);border-top:1px dashed var(--line);padding-top:6px}
 .slot-next b{color:var(--fg);font-weight:600}
 .tag{display:inline-block;font-size:11px;font-weight:600;padding:0 6px;border-radius:4px;background:var(--sunken);color:var(--muted);white-space:nowrap}
 .tag.senior{background:var(--accent-soft);color:var(--accent)}
@@ -330,8 +331,8 @@ function personOf(st,id){return st.staff.find(p=>p.id===id);}
 function nameOf(st,id){const p=personOf(st,id);return p?p.name:'(삭제된 인원)';}
 function poolOfTitle(t){return t==='책임운항관리자'?'senior':'general';}
 
-/* 자리별: 기준일까지 시작한 마지막 배치 = 현재 근무자 */
-function lastStarted(st,slot,d){let r=null;for(const h of st.history)if(h.slot===slot&&h.start<=d&&(!r||h.start>r.start))r=h;return r;}
+/* 자리별: 기준일까지 시작한 마지막 배치 = 현재 근무자. 순환 예정일이 지났는데 후임이 없으면 공석(센터 복귀) */
+function lastStarted(st,slot,d){let r=null;for(const h of st.history)if(h.slot===slot&&h.start<=d&&(!r||h.start>r.start))r=h;return r&&r.end&&r.end<=d?null:r;}
 function lastEntry(st,slot){let r=null;for(const h of st.history)if(h.slot===slot&&(!r||h.start>r.start))r=h;return r;}
 function occupants(st,d){const m=new Map();for(const s of st.slots){const e=lastStarted(st,s.id,d);if(e)m.set(e.staffId,e);}return m;}
 function hasFuture(st,id,d){return st.history.some(h=>h.staffId===id&&h.start>d);}
@@ -379,6 +380,7 @@ function advance(st,until){
     for(const sl of st.slots){
       const site=siteOf(st,sl.site);if(!site.rotate||stuck.has(sl.id))continue;
       const e=lastEntry(st,sl.id);
+      if(e&&e.end&&site.closed&&e.end>=site.closed)continue;/* 폐지일 이후로는 배정하지 않음 */
       if(e&&e.end&&e.end<=until&&(!pick||e.end<pick.e.end))pick={sl,site,e};
     }
     if(!pick)break;
@@ -397,6 +399,7 @@ function normalize(s){
     if(Number(x.months)>0)t.months=Math.min(24,Math.round(Number(x.months)));
     if(typeof x.rotate==='boolean')t.rotate=x.rotate;
     if(typeof x.note==='string')t.note=x.note.slice(0,60);
+    t.closed=isDate(x.closed)?x.closed:'';
     if(typeof x.office==='string'&&x.office)t.office=x.office.slice(0,20);}
   if(Array.isArray(s.slots)&&s.slots.length)st.slots=s.slots.filter(x=>x&&x.id&&st.sites.some(y=>y.key===x.site))
     .map(x=>({id:String(x.id),site:x.site,pool:x.pool==='senior'?'senior':'general'}));
@@ -450,6 +453,8 @@ let BASE=TODAY;
 document.getElementById('baseDate').value=TODAY;
 
 function viewAt(d){if(!state)return null;const v=clone(state);M.advance(v,d>TODAY?d:TODAY);return v;}
+/* 폐지일(closed)이 기준일 이하인 파견지는 화면·PDF에서 뺀다. 기록은 그대로 둔다 */
+const openSites=(v,d)=>v.sites.filter(x=>!x.closed||x.closed>d);
 function commit(next){state=next;render();saving=saving.then(()=>persist(next)).catch(()=>{});}
 function act(fn){const s=viewAt(TODAY)||M.normalize(null);fn(s);M.advance(s,TODAY);commit(s);}
 /* 공유 저장소: Supabase vessel_inspection_sync 테이블의 key='dispatch_rotation' 행 */
@@ -559,6 +564,7 @@ function rotationSchedule(view,date){
 }
 
 function renderPrintReport(view,simulation,date,nextBySlot,nextByStaff){
+  view={...view,sites:openSites(view,date)};
   const printSlot=(state,id)=>slotLabel(state,id).replace(/ (\d+)$/,'$1');
   const span=(value,css='')=>'<span'+(css?' class="'+css+'"':'')+'>'+esc(value)+'</span>';
   const heading=(title,count)=>'<div class="report-section-head"><h2>'+title+
@@ -801,7 +807,7 @@ function render(){
 
   /* site cards */
   let cards='';
-  for(const site of v.sites){
+  for(const site of openSites(v,D)){
     const slots=v.slots.filter(s=>s.site===site.key);
     let inner='';
     for(const sl of slots){
@@ -820,12 +826,12 @@ function render(){
         (nx?'<div class="slot-next">다음 <b>'+esc(nameOf(sim,nx.staffId))+'</b> <span class="num">'+nx.start+'</span></div>':
           site.rotate?'':'<div class="slot-next">자동 교대 안 함</div>')+'</div>';
     }
-    cards+='<article class="site" style="'+siteVar(site.key)+'"><div class="site-head"><span class="site-name">'+esc(site.name)+'</span><span class="pill">'+site.months+'개월 · '+slots.length+'명</span></div>'+inner+'</article>';
+    cards+='<article class="site" style="'+siteVar(site.key)+'"><div class="site-head"><span class="site-name">'+esc(site.name)+'</span><span class="pill">'+site.months+'개월 · '+slots.length+'명</span></div>'+inner+(site.note?'<div class="site-note">'+esc(site.note)+'</div>':'')+'</article>';
   }
 
   /* 파견지 근무 현황 */
   let rowsA='';
-  for(const site of v.sites){
+  for(const site of openSites(v,D)){
     const slots=v.slots.filter(s=>s.site===site.key);
     slots.forEach((sl,i)=>{
       const e=M.lastStarted(v,sl.id,D),p=e?personOf(v,e.staffId):null;
@@ -991,6 +997,7 @@ function renderManage(v){
       return '<div class="siteset-row" style="'+siteVar(site.key)+'"><span class="nm">'+esc(site.name)+'</span>'+
         '<label class="small">기간 <input type="number" min="1" max="24" value="'+site.months+'" data-months="'+site.key+'" style="width:64px" aria-label="'+esc(site.name)+' 파견 기간"'+dis+'> 개월</label>'+
         '<label class="small"><input type="checkbox" data-rotate="'+site.key+'"'+(site.rotate?' checked':'')+dis+'> 자동 교대</label>'+
+        '<label class="small" title="이 날짜부터 화면·PDF에서 빠지고 배정도 하지 않습니다">폐지일 <input type="date" data-siteclosed="'+site.key+'" value="'+esc(site.closed||'')+'" aria-label="'+esc(site.name)+' 폐지일"'+dis+'></label>'+
         '<span class="small muted">자리</span>'+chips+'<button class="btn sm" data-act="addSlot" data-id="'+site.key+'"'+dis+'>+ 자리</button>'+
         '<label class="small" style="flex:1 1 180px;display:flex;gap:6px;align-items:center">비고 <input data-sitenote="'+site.key+'" value="'+esc(site.note)+'" maxlength="60" style="flex:1"'+dis+'></label></div>';
     }).join('');
@@ -1197,6 +1204,8 @@ document.addEventListener('change',ev=>{
     act(s=>{const x=s.sites.find(y=>y.key===k);if(!x)return;x.rotate=on;
       for(const e of s.history)if(fix[e.id])e.end=fix[e.id];});return;}
   if(t.dataset.slotpool){const id=t.dataset.slotpool,val=t.value;t.blur();act(s=>{const x=s.slots.find(y=>y.id===id);if(x)x.pool=val==='senior'?'senior':'general';});return;}
+  if(t.dataset.siteclosed){const k=t.dataset.siteclosed,val=M.isDate(t.value)?t.value:'';t.blur();
+    act(s=>{const x=s.sites.find(y=>y.key===k);if(x)x.closed=val;});setSave(val?'폐지일을 저장했습니다':'폐지일을 지웠습니다','ok');return;}
   if(t.dataset.sitenote!==undefined&&t.dataset.sitenote){const k=t.dataset.sitenote,val=t.value.trim().slice(0,60);t.blur();act(s=>{const x=s.sites.find(y=>y.key===k);if(x)x.note=val;});}
 });
 
