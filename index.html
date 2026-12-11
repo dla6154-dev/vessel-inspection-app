@@ -640,7 +640,7 @@ function centerFromHash(h){
   try{ v = decodeURIComponent(v); }catch(e){}
   v = v.trim().toLowerCase();
   if(isCenterKey(v)) return v;
-  for(var k in CENTERS){ if(CENTERS[k].label === v) return k; }
+  for(var k in CENTERS){ if(CENTERS[k].label === v || CENTERS[k].label.replace(/센터$/,'') === v) return k; }
   return '';
 }
 var _urlHash = centerFromHash(window.location.hash);
