@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🚢</text></svg>">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>출항 전 점검 횟수 — 2026</title>
+<title>출항 전 점검 횟수</title>
 <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
 <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/exceljs/4.4.0/exceljs.min.js"></script>
@@ -320,9 +320,9 @@ td.cell-trip .sch-worker-sel{color:#1d4ed8;font-weight:700;background:transparen
 
 <nav class="topbar">
   <div class="topbar-left">
-    <span class="topbar-logo">&#9875; <span id="topbarCenter">진도</span>사무소</span>
+    <span class="topbar-logo">&#9875; <span id="topbarCenter">진도센터</span></span>
     <span class="topbar-div"></span>
-    <span class="topbar-sub">출항 전 점검 횟수 관리 · 2026</span>
+    <span class="topbar-sub" id="topbarSub">출항 전 점검 횟수 관리 · 2026</span>
   </div>
   <div class="topbar-actions">
     <div class="color-picker-wrap">
@@ -479,9 +479,13 @@ td.cell-trip .sch-worker-sel{color:#1d4ed8;font-weight:700;background:transparen
   <div class="page-header">
     <div>
       <div class="page-title">여객선 출항 전 점검 횟수</div>
-      <div class="page-meta" id="pageMeta">2026년 · 진도사무소</div>
+      <div class="page-meta" id="pageMeta">· 진도센터</div>
     </div>
-    <div class="month-tabs" id="monthTabs"></div>
+    <div style="display:flex;align-items:center;gap:4px">
+      <button class="btn btn-surface" onclick="visNavPrev()" style="padding:0 10px;font-size:16px;line-height:32px">&#8249;</button>
+      <span id="visMonthLabel" style="font-size:14px;font-weight:600;min-width:52px;text-align:center"></span>
+      <button class="btn btn-surface" onclick="visNavNext()" style="padding:0 10px;font-size:16px;line-height:32px">&#8250;</button>
+    </div>
   </div>
 
   <div class="hint-bar">
@@ -550,10 +554,14 @@ td.cell-trip .sch-worker-sel{color:#1d4ed8;font-weight:700;background:transparen
     <div class="page-header" style="margin-bottom:16px">
       <div>
         <div class="page-title">근무표 작성</div>
-        <div class="page-meta" id="schPageMeta">2026년 · 사무소</div>
+        <div class="page-meta" id="schPageMeta">· 진도센터</div>
       </div>
       <div style="display:flex;gap:8px;align-items:center">
-        <div class="month-tabs" id="schMonthTabs"></div>
+        <div style="display:flex;align-items:center;gap:4px">
+          <button class="btn btn-surface" id="schMonthPrev" onclick="schNavPrev()" style="padding:0 10px;font-size:16px;line-height:32px">&#8249;</button>
+          <span id="schMonthLabel" style="font-size:14px;font-weight:600;min-width:52px;text-align:center"></span>
+          <button class="btn btn-surface" id="schMonthNext" onclick="schNavNext()" style="padding:0 10px;font-size:16px;line-height:32px">&#8250;</button>
+        </div>
       </div>
     </div>
     <div class="sch-actions">
@@ -562,8 +570,14 @@ td.cell-trip .sch-worker-sel{color:#1d4ed8;font-weight:700;background:transparen
       <button class="btn btn-dl" onclick="downloadScheduleExcel()">&#128229; 엑셀 다운로드</button>
       <button class="btn btn-dl" id="schImageButton" onclick="downloadScheduleImage()">&#128444; 그림추출</button>
     </div>
-    <div class="sch-survey-launch">
-      <div class="sch-panel-note">달력 아이콘을 누르면 휴무표 조사 창이 열리고, 입력한 희망 휴무는 근무표 휴무 칸에 자동 반영됩니다.</div>
+    <div id="inlineSchSurveyWrap" style="margin-bottom:12px;display:none">
+      <div class="sch-panel-head" style="padding:10px 14px 6px">
+        <div class="sch-panel-title">휴무 희망일 조사</div>
+        <div class="sch-panel-note">셀을 클릭하면 희망 휴무로 표시되고 근무표에 자동 반영됩니다.</div>
+      </div>
+      <div style="overflow-x:auto">
+        <table id="inlineSchSurveyTable" style="border-collapse:collapse;font-size:12px;width:100%;min-width:320px"></table>
+      </div>
     </div>
     <div class="sch-panel">
       <div class="sch-panel-head">
@@ -604,13 +618,14 @@ td.cell-trip .sch-worker-sel{color:#1d4ed8;font-weight:700;background:transparen
 <div class="toast" id="toast"></div>
 
 <script>
+var SCH_YEAR = new Date().getFullYear();
 const DAYS_IN = {1:31,2:28,3:31,4:30,5:31,6:30,7:31,8:31,9:30,10:31,11:30,12:31};
 
 /* ── 센터 선택 ── */
 /* URL 해시(#jindo / #namgang)가 있으면 그것을 우선 사용 */
 /* 센터 목록 — 새 센터는 여기에 한 줄 추가 + SCH_SLOTS에 근무 슬롯 추가 */
 var CENTERS = {
-  jindo:   {label:'진도', prefix:''},          /* 진도는 기존 키 그대로 유지해 데이터 손실 방지 */
+  jindo:   {label:'진도센터', prefix:''},       /* 진도는 기존 키 그대로 유지해 데이터 손실 방지 */
   namgang: {label:'남강', prefix:'namgang_'},
   mokpo:   {label:'목포', prefix:'mokpo_'},
   haui:    {label:'하의', prefix:'haui_'},
@@ -711,8 +726,10 @@ const DEFAULT_SHIPS = [
 ];
 
 const DEFAULT_INSPECTORS = ['차문태','김록주','정병희','임현우'];
+const DEFAULT_INSPECTORS_2027 = ['김보람','김주인','임현우','정진일'];
 
 let curMonth = Math.min(new Date().getMonth() + 1, 12);
+let curYear = SCH_YEAR;
 let _renderSeq = 0; /* renderTable 호출 횟수 추적 — changeMonth 레이스 방지 */
 let SHIPS = loadShips();
 let VIS_SHIP_MONTHS = loadVisShipMonths();
@@ -732,9 +749,13 @@ setActiveShips(curMonth);
 setActiveVisInspectors(curMonth);
 
 /* ── inspectors storage ── */
+function defaultInspectorsByYear(year){
+  if(CENTER === 'jindo' && year >= 2027) return DEFAULT_INSPECTORS_2027.slice();
+  return usesJindoDefaults() ? DEFAULT_INSPECTORS.slice() : [];
+}
 function loadVisInspectors(){
   try { var r=localStorage.getItem(centerPrefix()+'vis_inspectors'); if(r) return JSON.parse(r); } catch(e){}
-  return usesJindoDefaults() ? DEFAULT_INSPECTORS.slice() : [];
+  return defaultInspectorsByYear(visInspectorYear());
 }
 function saveVisInspectors(list){ localStorage.setItem(centerPrefix()+'vis_inspectors', JSON.stringify(list)); }
 function normalizeNameList(list){
@@ -749,18 +770,23 @@ function normalizeNameList(list){
   });
   return out;
 }
+const DEFAULT_SCH_INSPECTORS_JINDO = ['김보람','김주인','임현우','정진일'];
+function defaultSchInspectorsByYear(year){
+  if(CENTER === 'jindo') return DEFAULT_SCH_INSPECTORS_JINDO.slice();
+  return [];
+}
 function loadSchInspectors(){
   try {
     var r = localStorage.getItem(centerPrefix()+'sch_inspectors');
     if(r) return normalizeNameList(JSON.parse(r));
   } catch(e){}
-  return [];
+  return defaultSchInspectorsByYear(schYear || SCH_YEAR);
 }
 function saveSchInspectors(list){
   localStorage.setItem(centerPrefix()+'sch_inspectors', JSON.stringify(normalizeNameList(list)));
 }
 function visInspectorYear(){
-  return (typeof SCH_YEAR === 'number' && SCH_YEAR) ? SCH_YEAR : new Date().getFullYear();
+  return (typeof schYear === 'number' && schYear) ? schYear : ((typeof SCH_YEAR === 'number' && SCH_YEAR) ? SCH_YEAR : new Date().getFullYear());
 }
 function visInspectorMonthKey(m){ return visInspectorYear() + '_' + pad2(m); }
 function normalizeVisInspectorEntry(entry, defaultCarry){
@@ -833,8 +859,8 @@ function ensureVisInspectorsForMonth(m){
     seeded = cloneVisInspectorList(VIS_INSPECTOR_MONTHS[prevKey]).filter(function(item){ return item.carry; });
     break;
   }
-  if(!seeded.length && !Object.keys(VIS_INSPECTOR_MONTHS).length){
-    seeded = normalizeVisInspectorList(loadVisInspectors(), true);
+  if(!seeded.length){
+    seeded = normalizeVisInspectorList(defaultInspectorsByYear(visInspectorYear()), true);
   }
 
   VIS_INSPECTOR_MONTHS[key] = cloneVisInspectorList(seeded);
@@ -1308,12 +1334,12 @@ function closeSchInsModal(){ document.getElementById('schInsModal').classList.re
 
 function updateSchLeaveSurveyMonthNote(m){
   var note = document.getElementById('schSurveyMonthNote');
-  if(note) note.textContent = '2026년 ' + m + '월 희망 휴무를 표시하면 근무표 휴무 칸에 자동 반영됩니다.';
+  if(note) note.textContent = schYear + '년 ' + m + '월 희망 휴무를 표시하면 근무표 휴무 칸에 자동 반영됩니다.';
 }
 
 function updateSchLeaveSurveyMonthNote(m){
   var note = document.getElementById('schSurveyMonthNote');
-  if(note) note.textContent = '2026년 ' + m + '월 조사표입니다. 한 번 누르면 1(휴무), 다시 누르면 연가, 한 번 더 누르면 해제됩니다.';
+  if(note) note.textContent = schYear + '년 ' + m + '월 조사표입니다. 한 번 누르면 1(휴무), 다시 누르면 연가, 한 번 더 누르면 해제됩니다.';
 }
 
 function openSchLeaveSurveyModal(){
@@ -1427,21 +1453,26 @@ function initDrag(ul){
 }
 
 /* ── month tabs ── */
+function updateVisMonthLabel(){
+  var el = document.getElementById('visMonthLabel');
+  if(el) el.textContent = curYear + '년 ' + curMonth + '월';
+  var meta = document.getElementById('pageMeta');
+  if(meta) meta.textContent = curYear + '년 ' + curMonth + '월 · ' + centerLabel();
+}
+function visNavPrev(){
+  if(curMonth > 1){ changeMonth(curMonth - 1); }
+  else { curYear--; VIS_INSPECTOR_MONTHS = loadVisInspectorMonths(); changeMonth(12); }
+}
+function visNavNext(){
+  if(curMonth < 12){ changeMonth(curMonth + 1); }
+  else { curYear++; VIS_INSPECTOR_MONTHS = loadVisInspectorMonths(); changeMonth(1); }
+}
 function buildTabs(){
-  var el = document.getElementById('monthTabs');
-  el.innerHTML = '';
-  [1,2,3,4,5,6,7,8,9,10,11,12].forEach(function(m){
-    var b = document.createElement('button');
-    b.className = 'month-tab' + (m===curMonth?' active':'');
-    b.textContent = m + '월';
-    b.onclick = function(){ changeMonth(m); };
-    el.appendChild(b);
-  });
+  updateVisMonthLabel();
 }
 async function changeMonth(m){
   curMonth = m;
-  document.querySelectorAll('.month-tab').forEach(function(b,i){ b.classList.toggle('active',i+1===m); });
-  document.getElementById('pageMeta').textContent = '2026년 ' + m + '월 · ' + centerLabel() + '사무소';
+  updateVisMonthLabel();
   setActiveVisInspectors(m);
   renderTable(m);
   var seqAtFetch = _renderSeq;
@@ -1458,7 +1489,7 @@ async function changeMonth(m){
 }
 
 /* ── data storage ── */
-function stKey(m){ return centerPrefix()+'vis_2026_'+m; }
+function stKey(m){ return centerPrefix()+'vis_'+curYear+'_'+m; }
 
 function defaultData(m){
   var days=DAYS_IN[m]||31, d={};
@@ -1889,7 +1920,7 @@ function exportJSON(){
   var blob=new Blob([JSON.stringify(payload,null,2)],{type:'application/json'});
   var a=document.createElement('a');
   a.href=URL.createObjectURL(blob);
-  a.download='점검횟수_'+centerLabel()+'_2026_'+curMonth+'월.json';
+  a.download='점검횟수_'+centerLabel()+'_'+curYear+'_'+curMonth+'월.json';
   a.click();
   showToast('JSON 내보내기 완료');
 }
@@ -1977,7 +2008,7 @@ async function downloadExcel(){
   /* 행1: 제목 */
   ws.mergeCells('A1:'+lastCol+'1');
   var t=ws.getCell('A1');
-  t.value=SCH_YEAR+'년 '+m+'월 여객선 출항전 점검 실시 횟수 ('+centerLabel()+')';
+  t.value=curYear+'년 '+m+'월 여객선 출항전 점검 실시 횟수 ('+centerLabel()+')';
   t.font={bold:true,size:13,name:FONT,color:{argb:'FFFFFFFF'}};
   t.alignment=ALIGN_C;
   t.fill={type:'pattern',pattern:'solid',fgColor:{argb:'FF2C3E50'}};
@@ -2174,7 +2205,7 @@ async function downloadExcel(){
   var blob=new Blob([buf],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'});
   var a=document.createElement('a');
   a.href=URL.createObjectURL(blob);
-  a.download=SCH_YEAR+'년_출항전점검횟수_'+centerLabel()+'사무소_'+m+'월.xlsx';
+  a.download=curYear+'년_출항전점검횟수_'+centerLabel()+'_'+m+'월.xlsx';
   a.click();
   showToast('엑셀 다운로드 완료');
 }
@@ -2230,8 +2261,10 @@ async function initSync(){
     syncCenterButtons();
   }
   document.getElementById('topbarCenter').textContent = centerLabel();
-  document.getElementById('pageMeta').textContent = '2026년 · ' + centerLabel() + '사무소';
-  document.title = centerLabel() + ' · 출항 전 점검 — 2026';
+  var topbarSub = document.getElementById('topbarSub');
+  if(topbarSub) topbarSub.textContent = '출항 전 점검 횟수 관리 · ' + SCH_YEAR;
+  updateVisMonthLabel();
+  document.title = centerLabel() + ' · 출항 전 점검 — ' + SCH_YEAR;
 })();
 initSync();
 
@@ -2239,8 +2272,9 @@ initSync();
    근무표 작성
 ════════════════════════════════ */
 var schMonth = curMonth;
+var schYear = SCH_YEAR;
 
-function schStKey(m){ return centerPrefix()+'vis_sch_2026_'+m; }
+function schStKey(m){ return centerPrefix()+'vis_sch_'+schYear+'_'+m; }
 
 /* 센터별 근무 슬롯 정의 */
 var SCH_SLOTS = {
@@ -2334,7 +2368,7 @@ function loadSchData(m){
   return defaultSchData(m);
 }
 
-function schLeaveSurveyKey(m){ return centerPrefix()+'vis_sch_leave_survey_2026_'+m; }
+function schLeaveSurveyKey(m){ return centerPrefix()+'vis_sch_leave_survey_'+schYear+'_'+m; }
 
 function normalizeSchLeaveSurveyState(value){
   if(value === 2 || value === '2' || value === 'leave' || value === '연' || value === '연가') return 2;
@@ -2673,6 +2707,48 @@ function renderSchLeaveSurvey(m, data, survey){
   });
 }
 
+function renderInlineSchSurvey(m){
+  var wrap = document.getElementById('inlineSchSurveyWrap');
+  var table = document.getElementById('inlineSchSurveyTable');
+  if(!wrap || !table) return;
+  var names = CENTER === 'jindo' ? loadSchInspectors() : [];
+  if(!names.length){ wrap.style.display='none'; return; }
+  wrap.style.display='block';
+  var survey = SCH_LEAVE_SURVEY;
+  var days = DAYS_IN[m] || 31;
+  var html = '<thead><tr><th style="min-width:52px;padding:4px 6px;background:#f0ede6;border:1px solid #ddd9cd;font-size:11px">이름</th>';
+  for(var d=1; d<=days; d++){
+    var we = schIsWeekend(m,d)||schIsHoliday(m,d);
+    html += '<th style="padding:3px 2px;text-align:center;background:'+(we?'#fee':'#f0ede6')+';border:1px solid #ddd9cd;font-size:10px;color:'+(we?'#c00':'#555')+'">'+d+'</th>';
+  }
+  html += '</tr><tr><th style="background:#f0ede6;border:1px solid #ddd9cd;font-size:9px;padding:2px 6px"></th>';
+  for(var w=1; w<=days; w++){
+    var we2 = schIsWeekend(m,w)||schIsHoliday(m,w);
+    html += '<th style="padding:1px;text-align:center;background:'+(we2?'#fee':'#f0ede6')+';border:1px solid #ddd9cd;font-size:9px;color:'+(we2?'#c00':'#777')+'">'+schDOW(m,w)+'</th>';
+  }
+  html += '</tr></thead><tbody>';
+  names.forEach(function(name){
+    html += '<tr><td style="padding:3px 6px;border:1px solid #ddd9cd;font-size:11px;white-space:nowrap;background:#faf9f6">'+escHtml(name)+'</td>';
+    for(var d=1; d<=days; d++){
+      var state = surveyState(name, d, survey);
+      var active = state > 0;
+      var we = schIsWeekend(m,d)||schIsHoliday(m,d);
+      var label = state===2?'연':(state===1?'✓':'');
+      var bg = active ? (state===2?'#dbeafe':'#d1fae5') : (we?'#fff5f5':'#fff');
+      html += '<td style="padding:0;border:1px solid #ddd9cd;text-align:center;background:'+bg+'">'+
+        '<button type="button" data-isurvey-name="'+escHtml(name)+'" data-isurvey-day="'+d+'" style="width:100%;height:26px;border:none;background:transparent;cursor:pointer;font-size:11px;color:'+(active?'#047857':'#aaa')+'">'+label+'</button></td>';
+    }
+    html += '</tr>';
+  });
+  html += '</tbody>';
+  table.innerHTML = html;
+  table.querySelectorAll('[data-isurvey-name]').forEach(function(btn){
+    btn.addEventListener('click', function(){
+      toggleSchLeaveSurvey(this.dataset.isurveyName, parseInt(this.dataset.isurveyDay,10));
+    });
+  });
+}
+
 function toggleSchFocusName(name){
   SCH_FOCUS_NAME = SCH_FOCUS_NAME === name ? '' : name;
   renderSchLeaveStats(schMonth, collectSchData(schMonth), SCH_LEAVE_SURVEY);
@@ -2753,7 +2829,6 @@ function renderSchLeaveStats(m, data, survey){
 }
 
 /* 공휴일 — API 자동 로드, 연도별 캐시 */
-var SCH_YEAR = new Date().getFullYear();
 var HOLIDAYS = {}; /* { 'M-D': '공휴일명' } */
 var HOLIDAY_API_KEY = '4063f2c2047eaf451ca47bba11369c953e228d145a62d2be87ad7af1d0f3960f';
 
@@ -2827,20 +2902,33 @@ function schIsHoliday(m,d){ return !!(HOLIDAYS[m+'-'+d]); }
 function schHolidayName(m,d){ return HOLIDAYS[m+'-'+d]||''; }
 
 function buildSchTabs(){
-  var el=document.getElementById('schMonthTabs');
-  el.innerHTML = '';
-  [1,2,3,4,5,6,7,8,9,10,11,12].forEach(function(m){
-    var b=document.createElement('button');
-    b.className='month-tab'+(m===schMonth?' active':'');
-    b.textContent=m+'월';
-    b.onclick=function(){ changeSchMonth(m); };
-    el.appendChild(b);
-  });
+  updateSchMonthLabel();
+}
+
+function updateSchMonthLabel(){
+  var el = document.getElementById('schMonthLabel');
+  if(el) el.textContent = schYear + '년 ' + schMonth + '월';
+  var meta = document.getElementById('schPageMeta');
+  if(meta) meta.textContent = schYear + '년 · ' + centerLabel();
+}
+
+function reloadVisInspectorMonthsForYear(){
+  VIS_INSPECTOR_MONTHS = loadVisInspectorMonths();
+}
+function schNavPrev(){
+  if(schMonth > 1){ changeSchMonth(schMonth - 1); }
+  else { schYear--; reloadVisInspectorMonthsForYear(); changeSchMonth(12); }
+}
+function schNavNext(){
+  if(schMonth < 12){ changeSchMonth(schMonth + 1); }
+  else { schYear++; reloadVisInspectorMonthsForYear(); changeSchMonth(1); }
 }
 
 async function changeSchMonth(m){
   schMonth=m;
-  document.querySelectorAll('#schMonthTabs .month-tab').forEach(function(b,i){ b.classList.toggle('active',i+1===m); });
+  updateSchMonthLabel();
+  setActiveSchInspectors(m);
+  setActiveVisInspectors(m);
   renderSchedule(m);
   var rows=await Promise.all([cloudFetch(schStKey(m)), cloudFetch(schLeaveSurveyKey(m))]);
   if(rows[0] && rows[0].payload){
@@ -2931,6 +3019,7 @@ function renderSchedule(m){
     tbody.appendChild(tr);
   }
   renderSchLeaveSurvey(m, data, SCH_LEAVE_SURVEY);
+  renderInlineSchSurvey(m);
   renderSchLeaveStats(m, data, SCH_LEAVE_SURVEY);
   applySchFocusHighlight();
   initNoteTips();
@@ -3244,7 +3333,7 @@ async function downloadScheduleExcel(){
   /* 행1: 제목 */
   ws.mergeCells('A1:'+lastCol+'1');
   var t=ws.getCell('A1');
-  t.value=SCH_YEAR+'년 '+m+'월 운항관리센터 근무 편성표('+centerLabel()+')';
+  t.value=schYear+'년 '+m+'월 운항관리센터 근무 편성표('+centerLabel()+')';
   t.font={bold:true,size:13,name:'맑은 고딕'};
   t.alignment=ALIGN; t.border=BORDER;
   ws.getRow(1).height=28;
@@ -3342,7 +3431,7 @@ async function downloadScheduleExcel(){
   var blob=new Blob([buf],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'});
   var a=document.createElement('a');
   a.href=URL.createObjectURL(blob);
-  a.download=SCH_YEAR+'년_'+m+'월_근무편성표_'+centerLabel()+'사무소.xlsx';
+  a.download=schYear+'년_'+m+'월_근무편성표_'+centerLabel()+'.xlsx';
   a.click();
   showToast('근무표 엑셀 다운로드 완료');
 }
@@ -3393,7 +3482,7 @@ function drawCalendarBlock(ws, m, data, slots, startRow){
   /* 제목 행 */
   ws.mergeCells('A'+R+':G'+R);
   var titleCell=ws.getCell('A'+R);
-  titleCell.value=SCH_YEAR+'년 '+m+'월 근무 달력 ('+centerLabel()+')';
+  titleCell.value=schYear+'년 '+m+'월 근무 달력 ('+centerLabel()+')';
   titleCell.alignment={horizontal:'center',vertical:'middle'};
   titleCell.fill={type:'pattern',pattern:'solid',fgColor:{argb:'FF2C3E50'}};
   titleCell.font={bold:true,size:13,name:'맑은 고딕',color:{argb:'FFFFFFFF'}};
@@ -3505,7 +3594,7 @@ function switchCenter(c){
 
   /* 상단바 텍스트 */
   document.getElementById('topbarCenter').textContent = centerLabel();
-  document.title = centerLabel() + ' · 출항 전 점검 — 2026';
+  document.title = centerLabel() + ' · 출항 전 점검 — ' + SCH_YEAR;
 
   /* 센터별 선명·인원 재로드 */
   SHIPS = loadShips();
@@ -3517,8 +3606,8 @@ function switchCenter(c){
   INSPECTORS = VIS_INSPECTORS;
 
   /* 페이지 메타 갱신 */
-  document.getElementById('pageMeta').textContent = '2026년 ' + curMonth + '월 · ' + centerLabel() + '사무소';
-  document.getElementById('schPageMeta').textContent = '2026년 · ' + centerLabel() + '사무소';
+  updateVisMonthLabel();
+  updateSchMonthLabel();
 
   /* 테이블 재구성 */
   rebuildColgroup();
@@ -3646,7 +3735,6 @@ function cpCopyCustom(){
 }
 
 /* 근무표 초기화 */
-document.getElementById('schPageMeta').textContent = '2026년 · ' + centerLabel() + '사무소';
 buildSchTabs();
 loadHolidays(SCH_YEAR); /* API에서 당해연도 공휴일 로드 */
 (async function(){
