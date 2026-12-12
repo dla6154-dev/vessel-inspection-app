@@ -12,7 +12,7 @@
       var row = input.data[d] || {}, work = [];
       input.slots.forEach(function (slot, i) {
         var value = row[slot.key] || {};
-        if (!value.worker || (slot.leave && (value.leave || value.trip))) return;
+        if (!value.worker || (slot.leave && (value.leave || value.trip || value.gong))) return;
         if (!people.includes(value.worker)) people.push(value.worker);
         if (!totals[value.worker]) totals[value.worker] = input.slots.map(function () { return 0; });
         totals[value.worker][i]++;

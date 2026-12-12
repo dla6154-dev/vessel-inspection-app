@@ -284,6 +284,14 @@ td.cell-leave .sch-worker-sel{font-style:italic;color:var(--amber);background:#f
 .sch-leave-btn.active{background:var(--amber-light);border-color:transparent;color:var(--amber);font-style:italic;font-weight:700}
 td.cell-leave{background:#fff6df}
 td.cell-leave .sch-worker-sel{font-style:italic;color:var(--amber);background:transparent;border-color:transparent}
+.sch-mode-bar{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px}
+.sch-mode-btn{height:30px;padding:0 14px;border:1px solid var(--border2);border-radius:6px;background:var(--surface);color:var(--text2);font-size:12px;font-weight:600;cursor:pointer;font-family:inherit}
+.sch-mode-btn:hover{background:#f4f1e8}
+.sch-mode-btn.on{box-shadow:inset 0 0 0 1px currentColor}
+.sch-mode-btn:focus-visible{outline:2px solid #1a4f8a;outline-offset:2px}
+.sch-leave-btn.gong,.sch-leave-btn.gong:hover{background:#fce7f3;border-color:transparent;color:#9d174d;font-weight:700}
+td.cell-gong{background:#fdf2f8}
+td.cell-gong .sch-worker-sel{color:#9d174d;font-weight:700;background:transparent;border-color:transparent}
 .sch-leave-btn.trip,.sch-leave-btn.trip:hover{background:#dbeafe;border-color:transparent;color:#1d4ed8;font-weight:700}
 td.cell-trip{background:#eff6ff}
 td.cell-trip .sch-worker-sel{color:#1d4ed8;font-weight:700;background:transparent;border-color:transparent}
@@ -431,6 +439,7 @@ td.cell-trip .sch-worker-sel{color:#1d4ed8;font-weight:700;background:transparen
       <button class="modal-close" onclick="closeSchLeaveSurveyModal()">&#215;</button>
     </div>
     <div class="modal-body">
+      <div class="sch-mode-bar"></div>
       <div class="sch-survey-wrap">
         <table class="sch-survey-tbl" id="schSurveyTable"></table>
       </div>
@@ -573,8 +582,9 @@ td.cell-trip .sch-worker-sel{color:#1d4ed8;font-weight:700;background:transparen
     <div id="inlineSchSurveyWrap" style="margin-bottom:12px;display:none">
       <div class="sch-panel-head" style="padding:10px 14px 6px">
         <div class="sch-panel-title">휴무 희망일 조사</div>
-        <div class="sch-panel-note">셀을 클릭하면 희망 휴무로 표시되고 근무표에 자동 반영됩니다.</div>
+        <div class="sch-panel-note">위에서 종류를 고른 뒤 칸을 누르면 그 종류로 입력되고 근무표에 자동 반영됩니다. 같은 종류로 다시 누르면 지워집니다.</div>
       </div>
+      <div class="sch-mode-bar" style="padding:0 14px 8px"></div>
       <div style="overflow-x:auto">
         <table id="inlineSchSurveyTable" style="border-collapse:collapse;font-size:12px;width:100%;min-width:320px"></table>
       </div>
@@ -726,7 +736,8 @@ const DEFAULT_SHIPS = [
 ];
 
 const DEFAULT_INSPECTORS = ['차문태','김록주','정병희','임현우'];
-const DEFAULT_INSPECTORS_2027 = ['김보람','김주인','임현우','정진일'];
+var DEFAULT_INSPECTORS_2027 = ['김보람','김주인','임현우','정진일'];
+var DEFAULT_SCH_INSPECTORS_JINDO = ['김보람','김주인','임현우','정진일'];
 
 let curMonth = Math.min(new Date().getMonth() + 1, 12);
 let curYear = SCH_YEAR;
@@ -770,7 +781,6 @@ function normalizeNameList(list){
   });
   return out;
 }
-const DEFAULT_SCH_INSPECTORS_JINDO = ['김보람','김주인','임현우','정진일'];
 function defaultSchInspectorsByYear(year){
   if(CENTER === 'jindo') return DEFAULT_SCH_INSPECTORS_JINDO.slice();
   return [];
@@ -2370,9 +2380,24 @@ function loadSchData(m){
 
 function schLeaveSurveyKey(m){ return centerPrefix()+'vis_sch_leave_survey_'+schYear+'_'+m; }
 
+/* 조사표 상태: 1 휴무, 2 연가, 3 출장, 4 공가, 5 조출A, 6 조출B */
+var SCH_SURVEY_TYPES = [
+  {state:5, label:'조출A', short:'A',  bg:'#fef3c7', fg:'#92400e'},
+  {state:6, label:'조출B', short:'B',  bg:'#ede9fe', fg:'#5b21b6'},
+  {state:3, label:'출장',  short:'출', bg:'#dbeafe', fg:'#1d4ed8'},
+  {state:4, label:'공가',  short:'공', bg:'#fce7f3', fg:'#9d174d'},
+  {state:2, label:'연가',  short:'연', bg:'#ffedd5', fg:'#c2410c'},
+  {state:1, label:'휴무',  short:'휴', bg:'#d1fae5', fg:'#047857'}
+];
+var SCH_SURVEY_MODE = 1;
+function schSurveyType(state){
+  return SCH_SURVEY_TYPES.find(function(t){ return t.state === state; }) || null;
+}
 function normalizeSchLeaveSurveyState(value){
-  if(value === 2 || value === '2' || value === 'leave' || value === '연' || value === '연가') return 2;
-  if(value === 1 || value === '1' || value === true || value === 'off') return 1;
+  var n = parseInt(value, 10);
+  if(n >= 1 && n <= 6) return n;
+  if(value === 'leave' || value === '연' || value === '연가') return 2;
+  if(value === true || value === 'off') return 1;
   return 0;
 }
 
@@ -2533,7 +2558,8 @@ function collectScheduleRowFromDom(d){
     row[s.key] = {
       worker:sel ? sel.value : '',
       leave:btn ? btn.classList.contains('active') : false,
-      trip:btn ? btn.classList.contains('trip') : false
+      trip:btn ? btn.classList.contains('trip') : false,
+      gong:btn ? btn.classList.contains('gong') : false
     };
   });
   for(var j=1; j<=getHuumuCount(); j++){
@@ -2576,15 +2602,24 @@ function applySchLeaveSurveyToData(m, data, survey, prevSurvey){
     var merged = wanted.concat(manualExisting.filter(function(name){ return wanted.indexOf(name) === -1; }));
     var offSet = {};
     merged.forEach(function(name){ offSet[name] = true; });
-    var leaveWanted = sortScheduleNames(surveyNamesForDay(d, survey, 2));
-    var prevAutoLeave = surveyNamesForDay(d, prevSurvey, 2);
+    /* 연가·출장·공가 → 연가 가능 칸에 표시 */
+    function absenceCell(name, st){
+      return {worker:name, leave:st===2, trip:st===3, gong:st===4};
+    }
+    function isAbsence(cell){ return !!(cell.leave || cell.trip || cell.gong); }
+    var absWanted = {};
+    [2,3,4].forEach(function(st){
+      surveyNamesForDay(d, survey, st).forEach(function(name){ absWanted[name] = st; });
+    });
+    var absNames = sortScheduleNames(Object.keys(absWanted));
+    var prevAutoAbs = [2,3,4].reduce(function(acc, st){ return acc.concat(surveyNamesForDay(d, prevSurvey, st)); }, []);
     var leaveAssignments = {};
     var assignedLeave = {};
 
     leaveKeys.forEach(function(key){
       var cell = row[key] || {worker:'', leave:false};
-      if(cell.leave && cell.worker && prevAutoLeave.indexOf(cell.worker) === -1){
-        leaveAssignments[key] = {worker:cell.worker, leave:true};
+      if(isAbsence(cell) && cell.worker && prevAutoAbs.indexOf(cell.worker) === -1 && !absWanted[cell.worker]){
+        leaveAssignments[key] = {worker:cell.worker, leave:!!cell.leave, trip:!!cell.trip, gong:!!cell.gong};
         assignedLeave[cell.worker] = true;
       }
     });
@@ -2592,30 +2627,45 @@ function applySchLeaveSurveyToData(m, data, survey, prevSurvey){
     leaveKeys.forEach(function(key){
       if(leaveAssignments[key]) return;
       var cell = row[key] || {worker:'', leave:false};
-      if(cell.leave && cell.worker && leaveWanted.indexOf(cell.worker) !== -1 && !assignedLeave[cell.worker]){
-        leaveAssignments[key] = {worker:cell.worker, leave:true};
+      if(isAbsence(cell) && cell.worker && absWanted[cell.worker] && !assignedLeave[cell.worker]){
+        leaveAssignments[key] = absenceCell(cell.worker, absWanted[cell.worker]);
         assignedLeave[cell.worker] = true;
       }
     });
 
-    leaveWanted.forEach(function(name){
+    absNames.forEach(function(name){
       if(assignedLeave[name]) return;
       var openKey = leaveKeys.find(function(key){ return !leaveAssignments[key]; });
       if(!openKey) return;
-      leaveAssignments[openKey] = {worker:name, leave:true};
+      leaveAssignments[openKey] = absenceCell(name, absWanted[name]);
       assignedLeave[name] = true;
     });
+
+    /* 조출A → 첫째 근무칸, 조출B → 둘째 근무칸 */
+    var shiftAssign = {};
+    var prevAutoShift = [];
+    [5,6].forEach(function(st, idx){
+      var slot = slots[idx];
+      prevAutoShift = prevAutoShift.concat(surveyNamesForDay(d, prevSurvey, st));
+      if(!slot || leaveAssignments[slot.key]) return;
+      var name = sortScheduleNames(surveyNamesForDay(d, survey, st))[0];
+      if(name) shiftAssign[slot.key] = name;
+    });
+    var shiftNames = {};
+    Object.keys(shiftAssign).forEach(function(k){ shiftNames[shiftAssign[k]] = true; });
 
     slots.forEach(function(s){
       var cell = row[s.key] || {worker:'', leave:false};
       if(leaveAssignments[s.key]){
         row[s.key] = leaveAssignments[s.key];
-      } else if(cell.worker && (offSet[cell.worker] || assignedLeave[cell.worker])){
+      } else if(shiftAssign[s.key]){
+        row[s.key] = {worker:shiftAssign[s.key], leave:false};
+      } else if(cell.worker && (offSet[cell.worker] || assignedLeave[cell.worker] || shiftNames[cell.worker])){
         row[s.key] = {worker:'', leave:false};
-      } else if(cell.leave && cell.worker && prevAutoLeave.indexOf(cell.worker) !== -1){
+      } else if(cell.worker && (prevAutoAbs.indexOf(cell.worker) !== -1 || prevAutoShift.indexOf(cell.worker) !== -1)){
         row[s.key] = {worker:'', leave:false};
       } else {
-        row[s.key] = {worker:cell.worker || '', leave:false, trip:!!cell.trip};
+        row[s.key] = {worker:cell.worker || '', leave:false, trip:!!cell.trip, gong:!!cell.gong};
       }
     });
 
@@ -2639,8 +2689,7 @@ function toggleSchLeaveSurvey(name, day){
   setActiveSchLeaveSurvey(schMonth);
   var prevSurvey = cloneSchLeaveSurvey(SCH_LEAVE_SURVEY);
   if(!SCH_LEAVE_SURVEY[name]) SCH_LEAVE_SURVEY[name] = {};
-  var nextState = surveyState(name, day, SCH_LEAVE_SURVEY) + 1;
-  if(nextState > 2) nextState = 0;
+  var nextState = surveyState(name, day, SCH_LEAVE_SURVEY) === SCH_SURVEY_MODE ? 0 : SCH_SURVEY_MODE;
   if(nextState) SCH_LEAVE_SURVEY[name][day] = nextState;
   else delete SCH_LEAVE_SURVEY[name][day];
   if(!Object.keys(SCH_LEAVE_SURVEY[name]).length) delete SCH_LEAVE_SURVEY[name];
@@ -2683,10 +2732,11 @@ function renderSchLeaveSurvey(m, data, survey){
       var state = surveyState(name, d, survey);
       var active = state > 0;
       if(active) total++;
-      var label = state === 2 ? '연' : (state === 1 ? '1' : '');
-      var stateClass = state === 2 ? ' leave' : '';
+      var tp = schSurveyType(state);
+      var label = tp ? tp.short : '';
+      var style = tp ? ' style="background:'+tp.bg+';color:'+tp.fg+';border-color:'+tp.fg+'"' : '';
       html += '<td class="'+((schIsWeekend(m,d)||schIsHoliday(m,d))?' sch-survey-we':'')+'">'+
-        '<button type="button" class="sch-survey-btn'+(active?' active':'')+stateClass+'" data-survey-name="'+escHtml(name)+'" data-survey-day="'+d+'">'+label+'</button></td>';
+        '<button type="button" title="'+(tp?tp.label:'')+'" class="sch-survey-btn'+(active?' active':'')+'"'+style+' data-survey-name="'+escHtml(name)+'" data-survey-day="'+d+'">'+label+'</button></td>';
     }
     html += '<td class="sch-survey-total">'+total+'</td></tr>';
   });
@@ -2707,11 +2757,30 @@ function renderSchLeaveSurvey(m, data, survey){
   });
 }
 
+function schSurveyModeBarHtml(){
+  return SCH_SURVEY_TYPES.map(function(t){
+    var on = t.state === SCH_SURVEY_MODE;
+    return '<button type="button" class="sch-mode-btn'+(on?' on':'')+'" data-sch-mode="'+t.state+'" style="'+
+      (on ? 'background:'+t.bg+';color:'+t.fg+';border-color:'+t.fg : '')+'">'+t.label+'</button>';
+  }).join('');
+}
+function renderSchSurveyModeBars(){
+  document.querySelectorAll('.sch-mode-bar').forEach(function(bar){
+    bar.innerHTML = schSurveyModeBarHtml();
+    bar.querySelectorAll('[data-sch-mode]').forEach(function(btn){
+      btn.addEventListener('click', function(){
+        SCH_SURVEY_MODE = parseInt(this.dataset.schMode, 10);
+        renderSchSurveyModeBars();
+      });
+    });
+  });
+}
+
 function renderInlineSchSurvey(m){
   var wrap = document.getElementById('inlineSchSurveyWrap');
   var table = document.getElementById('inlineSchSurveyTable');
   if(!wrap || !table) return;
-  var names = CENTER === 'jindo' ? loadSchInspectors() : [];
+  var names = CENTER === 'jindo' ? SCH_INSPECTORS.slice() : [];
   if(!names.length){ wrap.style.display='none'; return; }
   wrap.style.display='block';
   var survey = SCH_LEAVE_SURVEY;
@@ -2733,10 +2802,11 @@ function renderInlineSchSurvey(m){
       var state = surveyState(name, d, survey);
       var active = state > 0;
       var we = schIsWeekend(m,d)||schIsHoliday(m,d);
-      var label = state===2?'연':(state===1?'✓':'');
-      var bg = active ? (state===2?'#dbeafe':'#d1fae5') : (we?'#fff5f5':'#fff');
+      var tp = schSurveyType(state);
+      var label = tp ? tp.short : '';
+      var bg = tp ? tp.bg : (we?'#fff5f5':'#fff');
       html += '<td style="padding:0;border:1px solid #ddd9cd;text-align:center;background:'+bg+'">'+
-        '<button type="button" data-isurvey-name="'+escHtml(name)+'" data-isurvey-day="'+d+'" style="width:100%;height:26px;border:none;background:transparent;cursor:pointer;font-size:11px;color:'+(active?'#047857':'#aaa')+'">'+label+'</button></td>';
+        '<button type="button" title="'+(tp?tp.label:'')+'" data-isurvey-name="'+escHtml(name)+'" data-isurvey-day="'+d+'" style="width:100%;height:26px;border:none;background:transparent;cursor:pointer;font-size:11px;font-weight:600;color:'+(tp?tp.fg:'#aaa')+'">'+label+'</button></td>';
     }
     html += '</tr>';
   });
@@ -2959,10 +3029,11 @@ function schCellHtml(slot,d,val,hasLeave){
     return '<option value="'+escHtml(n)+'"'+(val.worker===n?' selected':'')+'>'+escHtml(n)+'</option>';
   }).join('');
   var isTrip=!val.leave && !!val.trip;
-  var leaveActive=val.leave?' active':(isTrip?' trip':'');
-  var cellLeave=val.leave?' cell-leave':(isTrip?' cell-trip':'');
+  var isGong=!val.leave && !isTrip && !!val.gong;
+  var leaveActive=val.leave?' active':(isTrip?' trip':(isGong?' gong':''));
+  var cellLeave=val.leave?' cell-leave':(isTrip?' cell-trip':(isGong?' cell-gong':''));
   var leaveBtn=hasLeave
-    ? '<button class="sch-leave-btn'+leaveActive+'" id="sch_'+slot+'_'+d+'_lv" title="한 번: 연가 / 두 번: 출장 / 세 번: 취소" onclick="toggleLeave(\''+slot+'\','+d+')">'+(isTrip?'출':'연')+'</button>'
+    ? '<button class="sch-leave-btn'+leaveActive+'" id="sch_'+slot+'_'+d+'_lv" title="한 번: 연가 / 두 번: 출장 / 세 번: 공가 / 네 번: 취소" onclick="toggleLeave(\''+slot+'\','+d+')">'+(isTrip?'출':(isGong?'공':'연'))+'</button>'
     : '';
   return '<td class="'+cellLeave+'" id="sch_td_'+slot+'_'+d+'">'+
     '<div class="sch-cell">'+
@@ -3020,6 +3091,7 @@ function renderSchedule(m){
   }
   renderSchLeaveSurvey(m, data, SCH_LEAVE_SURVEY);
   renderInlineSchSurvey(m);
+  renderSchSurveyModeBars();
   renderSchLeaveStats(m, data, SCH_LEAVE_SURVEY);
   applySchFocusHighlight();
   initNoteTips();
@@ -3031,13 +3103,17 @@ function toggleLeave(slot,d){
   if(!btn||!td) return;
   var wasLeave=btn.classList.contains('active');
   var wasTrip=btn.classList.contains('trip');
-  var toLeave=!wasLeave && !wasTrip;
+  var wasGong=btn.classList.contains('gong');
+  var toLeave=!wasLeave && !wasTrip && !wasGong;
   var toTrip=wasLeave;
+  var toGong=wasTrip;
   btn.classList.toggle('active',toLeave);
   btn.classList.toggle('trip',toTrip);
-  btn.textContent=toTrip?'출':'연';
+  btn.classList.toggle('gong',toGong);
+  btn.textContent=toTrip?'출':(toGong?'공':'연');
   td.classList.toggle('cell-leave',toLeave);
   td.classList.toggle('cell-trip',toTrip);
+  td.classList.toggle('cell-gong',toGong);
   updateScheduleRowCheck(d);
   renderSchLeaveStats(schMonth, collectSchData(schMonth), SCH_LEAVE_SURVEY);
   applySchFocusHighlight();
@@ -3095,7 +3171,8 @@ function collectSchData(m){
       data[d][s.key]={
         worker:sel?sel.value:'',
         leave:btn?btn.classList.contains('active'):false,
-        trip:btn?btn.classList.contains('trip'):false
+        trip:btn?btn.classList.contains('trip'):false,
+        gong:btn?btn.classList.contains('gong'):false
       };
     });
     for(var j=1;j<=n;j++){
@@ -3199,6 +3276,7 @@ async function syncToWorkWidget(m, schData){
     var offTypeId = findOrCreateWorkType('휴무', 7);
     var leaveTypeId = findOrCreateWorkType('연가', 2);
     var tripTypeId = findOrCreateWorkType('출장', 5);
+    var gongTypeId = findOrCreateWorkType('공가', 6);
 
     /* ─── users 데이터 준비 ─── */
     var userProfiles = (usersData && usersData.userProfiles && typeof usersData.userProfiles==='object')
@@ -3250,7 +3328,7 @@ async function syncToWorkWidget(m, schData){
         if(!cell.worker) return;
         var uKey = ensureUser(cell.worker);
         if(!uKey) return;
-        userSchedules[uKey][dateStr] = cell.leave ? leaveTypeId : cell.trip ? tripTypeId : slotTypeMap[s.key];
+        userSchedules[uKey][dateStr] = cell.leave ? leaveTypeId : cell.trip ? tripTypeId : cell.gong ? gongTypeId : slotTypeMap[s.key];
       });
 
       /* 휴무 슬롯 */
@@ -3400,6 +3478,9 @@ async function downloadScheduleExcel(){
       } else if(s.leave && sv.trip && sv.worker){
         cell.fill={type:'pattern',pattern:'solid',fgColor:{argb:'FFDBEAFE'}};
         cell.font={bold:true,size:10,name:'맑은 고딕',color:{argb:'FF1D4ED8'}};
+      } else if(s.leave && sv.gong && sv.worker){
+        cell.fill={type:'pattern',pattern:'solid',fgColor:{argb:'FFFCE7F3'}};
+        cell.font={bold:true,size:10,name:'맑은 고딕',color:{argb:'FF9D174D'}};
       } else {
         cell.fill=BG;
         cell.font={size:10,name:'맑은 고딕'};
@@ -3520,7 +3601,7 @@ function drawCalendarBlock(ws, m, data, slots, startRow){
       var sv=r[s.key]||{worker:''};
       if(!sv.worker) return;
       /* 연가로 표시된 근무는 달력 시트에 표시하지 않는다. */
-      if(s.leave && (sv.leave || sv.trip)) return;
+      if(s.leave && (sv.leave || sv.trip || sv.gong)) return;
       activeSlots.push({s:s,worker:sv.worker});
     });
 
