@@ -579,16 +579,6 @@ td.cell-trip .sch-worker-sel{color:#1d4ed8;font-weight:700;background:transparen
       <button class="btn btn-dl" onclick="downloadScheduleExcel()">&#128229; 엑셀 다운로드</button>
       <button class="btn btn-dl" id="schImageButton" onclick="downloadScheduleImage()">&#128444; 그림추출</button>
     </div>
-    <div id="inlineSchSurveyWrap" style="margin-bottom:12px;display:none">
-      <div class="sch-panel-head" style="padding:10px 14px 6px">
-        <div class="sch-panel-title">휴무 희망일 조사</div>
-        <div class="sch-panel-note">위에서 종류를 고른 뒤 칸을 누르면 그 종류로 입력되고 근무표에 자동 반영됩니다. 같은 종류로 다시 누르면 지워집니다.</div>
-      </div>
-      <div class="sch-mode-bar" style="padding:0 14px 8px"></div>
-      <div style="overflow-x:auto">
-        <table id="inlineSchSurveyTable" style="border-collapse:collapse;font-size:12px;width:100%;min-width:320px"></table>
-      </div>
-    </div>
     <div class="sch-panel">
       <div class="sch-panel-head">
         <div>
@@ -2776,49 +2766,6 @@ function renderSchSurveyModeBars(){
   });
 }
 
-function renderInlineSchSurvey(m){
-  var wrap = document.getElementById('inlineSchSurveyWrap');
-  var table = document.getElementById('inlineSchSurveyTable');
-  if(!wrap || !table) return;
-  var names = CENTER === 'jindo' ? SCH_INSPECTORS.slice() : [];
-  if(!names.length){ wrap.style.display='none'; return; }
-  wrap.style.display='block';
-  var survey = SCH_LEAVE_SURVEY;
-  var days = DAYS_IN[m] || 31;
-  var html = '<thead><tr><th style="min-width:52px;padding:4px 6px;background:#f0ede6;border:1px solid #ddd9cd;font-size:11px">이름</th>';
-  for(var d=1; d<=days; d++){
-    var we = schIsWeekend(m,d)||schIsHoliday(m,d);
-    html += '<th style="padding:3px 2px;text-align:center;background:'+(we?'#fee':'#f0ede6')+';border:1px solid #ddd9cd;font-size:10px;color:'+(we?'#c00':'#555')+'">'+d+'</th>';
-  }
-  html += '</tr><tr><th style="background:#f0ede6;border:1px solid #ddd9cd;font-size:9px;padding:2px 6px"></th>';
-  for(var w=1; w<=days; w++){
-    var we2 = schIsWeekend(m,w)||schIsHoliday(m,w);
-    html += '<th style="padding:1px;text-align:center;background:'+(we2?'#fee':'#f0ede6')+';border:1px solid #ddd9cd;font-size:9px;color:'+(we2?'#c00':'#777')+'">'+schDOW(m,w)+'</th>';
-  }
-  html += '</tr></thead><tbody>';
-  names.forEach(function(name){
-    html += '<tr><td style="padding:3px 6px;border:1px solid #ddd9cd;font-size:11px;white-space:nowrap;background:#faf9f6">'+escHtml(name)+'</td>';
-    for(var d=1; d<=days; d++){
-      var state = surveyState(name, d, survey);
-      var active = state > 0;
-      var we = schIsWeekend(m,d)||schIsHoliday(m,d);
-      var tp = schSurveyType(state);
-      var label = tp ? tp.short : '';
-      var bg = tp ? tp.bg : (we?'#fff5f5':'#fff');
-      html += '<td style="padding:0;border:1px solid #ddd9cd;text-align:center;background:'+bg+'">'+
-        '<button type="button" title="'+(tp?tp.label:'')+'" data-isurvey-name="'+escHtml(name)+'" data-isurvey-day="'+d+'" style="width:100%;height:26px;border:none;background:transparent;cursor:pointer;font-size:11px;font-weight:600;color:'+(tp?tp.fg:'#aaa')+'">'+label+'</button></td>';
-    }
-    html += '</tr>';
-  });
-  html += '</tbody>';
-  table.innerHTML = html;
-  table.querySelectorAll('[data-isurvey-name]').forEach(function(btn){
-    btn.addEventListener('click', function(){
-      toggleSchLeaveSurvey(this.dataset.isurveyName, parseInt(this.dataset.isurveyDay,10));
-    });
-  });
-}
-
 function toggleSchFocusName(name){
   SCH_FOCUS_NAME = SCH_FOCUS_NAME === name ? '' : name;
   renderSchLeaveStats(schMonth, collectSchData(schMonth), SCH_LEAVE_SURVEY);
@@ -3090,7 +3037,6 @@ function renderSchedule(m){
     tbody.appendChild(tr);
   }
   renderSchLeaveSurvey(m, data, SCH_LEAVE_SURVEY);
-  renderInlineSchSurvey(m);
   renderSchSurveyModeBars();
   renderSchLeaveStats(m, data, SCH_LEAVE_SURVEY);
   applySchFocusHighlight();
