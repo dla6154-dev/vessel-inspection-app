@@ -1,0 +1,25 @@
+name: Deploy Jindo survey to Cloudflare Pages
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'survey/**'
+      - '.github/workflows/deploy-jindo-survey.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: jindo-survey-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Deploy survey directory
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: 8b4560d7b8b32790a84efce0af889ba7
+          command: pages deploy survey --project-name=jindo-travel-survey --branch=main
