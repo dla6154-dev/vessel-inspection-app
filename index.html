@@ -696,6 +696,34 @@ async function cloudFetch(key, timeoutMs){
   } catch(e){ clearTimeout(timer); return null; }
 }
 
+/* 조회 실패와 "저장된 내용 없음"을 구분해 읽는다 */
+async function cloudGetRow(key){
+  try{
+    var res = await fetch(
+      SB_URL+'/rest/v1/vessel_inspection_sync?key=eq.'+encodeURIComponent(key)+'&select=payload,updated_at',
+      {headers: SB_HDR, cache:'no-store'}
+    );
+    if(!res.ok) return {ok:false, row:null};
+    return {ok:true, row:(await res.json())[0] || null};
+  } catch(e){ return {ok:false, row:null}; }
+}
+/* 읽은 뒤 다른 사람이 저장하지 않았을 때만 쓴다: 'ok' | 'conflict' | 'error' */
+async function cloudWriteIfUnchanged(key, payload, row){
+  var body = JSON.stringify({key:key, payload:payload, updated_at:new Date().toISOString()});
+  try{
+    if(!row){
+      var ins = await fetch(SB_URL+'/rest/v1/vessel_inspection_sync', {method:'POST', headers:SB_HDR, body:body});
+      return ins.ok ? 'ok' : (ins.status === 409 ? 'conflict' : 'error');
+    }
+    var res = await fetch(
+      SB_URL+'/rest/v1/vessel_inspection_sync?key=eq.'+encodeURIComponent(key)+'&updated_at=eq.'+encodeURIComponent(row.updated_at),
+      {method:'PATCH', headers:Object.assign({}, SB_HDR, {'Prefer':'return=representation'}), body:body}
+    );
+    if(!res.ok) return 'error';
+    return (await res.json()).length ? 'ok' : 'conflict';
+  } catch(e){ return 'error'; }
+}
+
 function setSyncStatus(state, isoTime){
   var el = document.getElementById('syncStatus');
   if(!el) return;
@@ -785,10 +813,9 @@ function loadSchInspectors(){
 function saveSchInspectors(list){
   localStorage.setItem(centerPrefix()+'sch_inspectors', JSON.stringify(normalizeNameList(list)));
 }
-function visInspectorYear(){
-  return (typeof schYear === 'number' && schYear) ? schYear : ((typeof SCH_YEAR === 'number' && SCH_YEAR) ? SCH_YEAR : new Date().getFullYear());
-}
-function visInspectorMonthKey(m){ return visInspectorYear() + '_' + pad2(m); }
+function visInspectorYear(){ return curYear; }
+function schInspectorYear(){ return schYear || SCH_YEAR; }
+function visInspectorMonthKey(m, year){ return (year || visInspectorYear()) + '_' + pad2(m); }
 function normalizeVisInspectorEntry(entry, defaultCarry){
   if(typeof entry === 'string'){
     var nameFromString = entry.trim();
@@ -843,8 +870,9 @@ function loadVisInspectorMonths(){
 function saveVisInspectorMonths(map){
   localStorage.setItem(centerPrefix()+'vis_inspector_months', JSON.stringify(normalizeVisInspectorMonthMap(map)));
 }
-function ensureVisInspectorsForMonth(m){
-  var key = visInspectorMonthKey(m);
+function ensureVisInspectorsForMonth(m, year){
+  year = year || visInspectorYear();
+  var key = visInspectorMonthKey(m, year);
   if(Object.prototype.hasOwnProperty.call(VIS_INSPECTOR_MONTHS, key)){
     var existing = cloneVisInspectorList(VIS_INSPECTOR_MONTHS[key]);
     VIS_INSPECTOR_MONTHS[key] = existing;
@@ -854,13 +882,13 @@ function ensureVisInspectorsForMonth(m){
 
   var seeded = [];
   for(var prev=m-1; prev>=1; prev--){
-    var prevKey = visInspectorMonthKey(prev);
+    var prevKey = visInspectorMonthKey(prev, year);
     if(!Object.prototype.hasOwnProperty.call(VIS_INSPECTOR_MONTHS, prevKey)) continue;
     seeded = cloneVisInspectorList(VIS_INSPECTOR_MONTHS[prevKey]).filter(function(item){ return item.carry; });
     break;
   }
   if(!seeded.length){
-    seeded = normalizeVisInspectorList(defaultInspectorsByYear(visInspectorYear()), true);
+    seeded = normalizeVisInspectorList(defaultInspectorsByYear(year), true);
   }
 
   VIS_INSPECTOR_MONTHS[key] = cloneVisInspectorList(seeded);
@@ -896,7 +924,7 @@ function sameNameSet(a, b){
   return right.every(function(name){ return !!seen[name]; });
 }
 function getAutoSchInspectors(m){
-  return ensureVisInspectorsForMonth(m)
+  return ensureVisInspectorsForMonth(m, schInspectorYear())
     .filter(function(item){ return item && item.carry; })
     .map(function(item){ return item.name; });
 }
@@ -912,7 +940,7 @@ function setActiveSchInspectors(m){
   var baseNames = loadSchInspectors();
   var scheduleNames = getScheduleWorkersFromData(m);
   var surveyNames = Object.keys(loadSchLeaveSurvey(m));
-  var visNames = ensureVisInspectorsForMonth(m).map(function(item){ return item.name; });
+  var visNames = ensureVisInspectorsForMonth(m, schInspectorYear()).map(function(item){ return item.name; });
   var autoNames = getAutoSchInspectors(m);
   if(baseNames.length && !scheduleNames.length && !surveyNames.length && sameNameSet(baseNames, visNames)){
     baseNames = [];
@@ -1339,7 +1367,7 @@ function updateSchLeaveSurveyMonthNote(m){
 
 function updateSchLeaveSurveyMonthNote(m){
   var note = document.getElementById('schSurveyMonthNote');
-  if(note) note.textContent = schYear + '년 ' + m + '월 조사표입니다. 한 번 누르면 1(휴무), 다시 누르면 연가, 한 번 더 누르면 해제됩니다.';
+  if(note) note.textContent = schYear + '년 ' + m + '월 조사표입니다. 종류 버튼을 고른 뒤 칸을 누르면 입력되고, 같은 종류로 다시 누르면 지워집니다.';
 }
 
 function openSchLeaveSurveyModal(){
@@ -1347,6 +1375,7 @@ function openSchLeaveSurveyModal(){
   updateSchLeaveSurveyMonthNote(schMonth);
   renderSchLeaveSurvey(schMonth, collectSchData(schMonth), SCH_LEAVE_SURVEY);
   document.getElementById('schSurveyModal').classList.add('open');
+  refreshSchSurvey(schMonth);
 }
 
 function closeSchLeaveSurveyModal(){
@@ -1473,6 +1502,7 @@ function buildTabs(){
 async function changeMonth(m){
   curMonth = m;
   updateVisMonthLabel();
+  loadHolidays(curYear);
   setActiveVisInspectors(m);
   renderTable(m);
   var seqAtFetch = _renderSeq;
@@ -1542,11 +1572,9 @@ async function saveData(){
   var results=await Promise.all([
     cloudUpsert(stKey(curMonth), data),
     cloudUpsert(centerPrefix()+'vis_config', buildVisConfigPayload()),
-    cloudUpsert(schStKey(schMonth),schData),
-    cloudUpsert(schLeaveSurveyKey(schMonth),SCH_LEAVE_SURVEY),
-    syncToWorkWidget(schMonth, schData)
+    saveSchToCloud(schMonth, schData)
   ]);
-  var dataOk=!!results[0];
+  var dataOk=!!(results[0] && results[2].saved);
   if(dataOk){
     setSyncStatus('ok', now);
     showToast(alerts.incomplete||alerts.reportMissing ? '저장 및 동기화 완료 · '+alertSummaryText(alerts) : '저장 및 동기화 완료 (근무표 포함)');
@@ -2028,8 +2056,8 @@ async function downloadExcel(){
   /* 데이터 행 */
   var DOW_KR=['일','월','화','수','목','금','토'];
   for(var d=1;d<=days;d++){
-    var dow=new Date(SCH_YEAR,m-1,d).getDay();
-    var isWE=schIsWeekend(m,d)||schIsHoliday(m,d);
+    var dow=schDay(m,d,curYear);
+    var isWE=schIsWeekend(m,d,curYear)||schIsHoliday(m,d,curYear);
     var rowBg=isWE?'FFFFFDE7':'FFFFFFFF';
     var dateFg=isWE?'FFCC0000':'FF222222';
 
@@ -2279,6 +2307,12 @@ function schStKey(m){ return centerPrefix()+'vis_sch_'+schYear+'_'+m; }
 /* 센터별 근무 슬롯 정의 */
 var SCH_SLOTS = {
   jindo: [
+    {key:'a', label:'조출A', time:'05:00~13:30', leave:false, required:true},
+    {key:'b', label:'조출B', time:'10:30~19:30', leave:true, hideLeaveBtn:true},
+    {key:'c', label:'정상1', time:'', leave:true, required:true},
+    {key:'d', label:'정상2', time:'', leave:true}
+  ],
+  basic: [
     {key:'a', label:'A (05:00이전)', time:'05:00~13:30', leave:false},
     {key:'b', label:'B (10:30이전)', time:'10:30~19:30', leave:true}
   ],
@@ -2287,12 +2321,16 @@ var SCH_SLOTS = {
     {key:'b', label:'B (14:00이전)', time:'14:00~22:00', leave:true},
     {key:'c', label:'C (09:00~18:00)', time:'09:00~18:00', leave:true}
   ]
-  /* 목포·하의·흑산·도초: 근무 시간이 정해지면 여기에 추가 (없으면 진도 슬롯 사용) */
+  /* 목포·하의·흑산·도초: 근무 시간이 정해지면 여기에 추가 (없으면 basic 사용) */
 };
-function getSlots(){ return SCH_SLOTS[CENTER] || SCH_SLOTS.jindo; }
+function getSlots(){ return SCH_SLOTS[CENTER] || SCH_SLOTS.basic; }
 
-/* 휴무 칸 수 = 전체 인원 수 */
-function getHuumuCount(){ return Math.max(1, SCH_INSPECTORS.length - getSlots().length); }
+/* 휴무 칸 수 = 전체 인원 - 하루 최소 근무 인원 (진도는 조출A·정상1 두 칸만 필수) */
+function getHuumuCount(){
+  var slots = getSlots();
+  var minWorkers = slots.filter(function(s){ return s.required; }).length || slots.length;
+  return Math.max(1, SCH_INSPECTORS.length - minWorkers);
+}
 
 function getSchTableLayout(slots, offCount){
   var isNamgang = CENTER === 'namgang';
@@ -2303,8 +2341,8 @@ function getSchTableLayout(slots, offCount){
   var dowWidth = isNamgang ? 40 : 44;
   var checkWidth = isNamgang ? 44 : 52;
   var noteWidth = isNamgang ? 94 : 122;
-  var preferredColWidth = isNamgang ? 84 : 108;
-  var minColWidth = isNamgang ? 72 : 88;
+  var preferredColWidth = isNamgang ? 84 : (CENTER === 'jindo' ? 124 : 108);
+  var minColWidth = isNamgang ? 72 : (CENTER === 'jindo' ? 112 : 88);
   var fixedWidth = dayWidth + dowWidth + checkWidth;
   var colWidth = Math.floor((available - fixedWidth - noteWidth) / Math.max(1, flexCount));
 
@@ -2370,22 +2408,26 @@ function loadSchData(m){
 
 function schLeaveSurveyKey(m){ return centerPrefix()+'vis_sch_leave_survey_'+schYear+'_'+m; }
 
-/* 조사표 상태: 1 휴무, 2 연가, 3 출장, 4 공가, 5 조출A, 6 조출B */
+/* 조사표 상태: 1 휴무, 2 연가, 3 출장, 4 공가, 5 조출A, 6 조출B, 7 정상(진도만) */
 var SCH_SURVEY_TYPES = [
   {state:5, label:'조출A', short:'A',  bg:'#fef3c7', fg:'#92400e'},
   {state:6, label:'조출B', short:'B',  bg:'#ede9fe', fg:'#5b21b6'},
+  {state:7, label:'정상',  short:'정', bg:'#e0f2fe', fg:'#075985'},
   {state:3, label:'출장',  short:'출', bg:'#dbeafe', fg:'#1d4ed8'},
   {state:4, label:'공가',  short:'공', bg:'#fce7f3', fg:'#9d174d'},
   {state:2, label:'연가',  short:'연', bg:'#ffedd5', fg:'#c2410c'},
   {state:1, label:'휴무',  short:'휴', bg:'#d1fae5', fg:'#047857'}
 ];
 var SCH_SURVEY_MODE = 1;
+function schSurveyTypes(){
+  return SCH_SURVEY_TYPES.filter(function(t){ return t.state !== 7 || CENTER === 'jindo'; });
+}
 function schSurveyType(state){
   return SCH_SURVEY_TYPES.find(function(t){ return t.state === state; }) || null;
 }
 function normalizeSchLeaveSurveyState(value){
   var n = parseInt(value, 10);
-  if(n >= 1 && n <= 6) return n;
+  if(n >= 1 && n <= 7) return n;
   if(value === 'leave' || value === '연' || value === '연가') return 2;
   if(value === true || value === 'off') return 1;
   return 0;
@@ -2430,6 +2472,93 @@ function cloneSchLeaveSurvey(survey){
 
 function saveSchLeaveSurvey(m, survey){
   localStorage.setItem(schLeaveSurveyKey(m), JSON.stringify(normalizeSchLeaveSurvey(survey)));
+}
+
+/* ── 휴대폰 신청(/leave)과 함께 쓰는 조사표 동기화 ──
+   base    : 이 PC가 마지막으로 서버에서 읽은 조사표 (PC에서 바꾼 칸만 골라내는 기준)
+   applied : 서버의 근무표에 이미 반영된 조사표 (휴대폰에서 지운 표시를 근무표에서도 지우는 기준) */
+function schLeaveAppliedKey(m){ return centerPrefix()+'vis_sch_leave_applied_'+schYear+'_'+m; }
+function loadSchSurveyBase(key){
+  try{ return normalizeSchLeaveSurvey(JSON.parse(localStorage.getItem(key+'__base')||'{}')); }catch(e){ return {}; }
+}
+function saveSchSurveyBase(key, survey){ localStorage.setItem(key+'__base', JSON.stringify(survey)); }
+function mergeSchLeaveSurvey(base, local, remote){
+  var out = {};
+  Object.keys(Object.assign({}, remote, local)).forEach(function(name){
+    for(var d=1; d<=31; d++){
+      var mine = surveyState(name, d, local);
+      var v = mine !== surveyState(name, d, base) ? mine : surveyState(name, d, remote);
+      if(v){ if(!out[name]) out[name] = {}; out[name][d] = v; }
+    }
+  });
+  return out;
+}
+function sameSchLeaveSurvey(a, b){
+  return Object.keys(Object.assign({}, a, b)).every(function(name){
+    for(var d=1; d<=31; d++){ if(surveyState(name, d, a) !== surveyState(name, d, b)) return false; }
+    return true;
+  });
+}
+/* 서버의 근무표·조사표를 불러와 화면에 반영 */
+async function loadSchMonthFromCloud(m){
+  var year = schYear, schKey = schStKey(m), key = schLeaveSurveyKey(m);
+  var rows = await Promise.all([cloudFetch(schKey), cloudGetRow(key), cloudFetch(schLeaveAppliedKey(m))]);
+  if(year !== schYear || m !== schMonth) return;
+  var prev = loadSchLeaveSurvey(m);
+  if(rows[0] && rows[0].payload){
+    localStorage.setItem(schKey, JSON.stringify(rows[0].payload));
+    prev = normalizeSchLeaveSurvey(rows[2] && rows[2].payload);
+  }
+  if(rows[1].ok){
+    var remote = normalizeSchLeaveSurvey(rows[1].row && rows[1].row.payload);
+    if(rows[1].row) saveSchLeaveSurvey(m, remote);
+    saveSchSurveyBase(key, remote);
+  }
+  persistSchLeaveSurveyToSchedule(m, prev);
+  renderSchedule(m);
+}
+/* 열어 둔 화면에 휴대폰 신청만 받아 온다 (PC에서 저장 전인 내용은 유지) */
+async function refreshSchSurvey(m){
+  var year = schYear, key = schLeaveSurveyKey(m);
+  var got = await cloudGetRow(key);
+  if(!got.ok || year !== schYear || m !== schMonth) return;
+  var local = loadSchLeaveSurvey(m);
+  var remote = normalizeSchLeaveSurvey(got.row && got.row.payload);
+  var merged = mergeSchLeaveSurvey(loadSchSurveyBase(key), local, remote);
+  saveSchSurveyBase(key, remote);
+  if(sameSchLeaveSurvey(merged, local)) return;
+  localStorage.setItem(schStKey(m), JSON.stringify(collectSchData(m)));
+  saveSchLeaveSurvey(m, merged);
+  persistSchLeaveSurveyToSchedule(m, local);
+  renderSchedule(m);
+}
+/* 조사표 + 근무표 저장. 그 사이 휴대폰으로 들어온 신청은 합쳐서 저장한다 */
+async function saveSchToCloud(m, schData){
+  var schKey = schStKey(m), key = schLeaveSurveyKey(m), appliedKey = schLeaveAppliedKey(m);
+  var local = cloneSchLeaveSurvey(SCH_LEAVE_SURVEY), base = loadSchSurveyBase(key);
+  var result = 'conflict', merged = local;
+  for(var i=0; i<6 && result==='conflict'; i++){
+    var got = await cloudGetRow(key);
+    if(!got.ok){ result = 'error'; break; }
+    var remote = normalizeSchLeaveSurvey(got.row && got.row.payload);
+    merged = mergeSchLeaveSurvey(base, local, remote);
+    result = got.row && sameSchLeaveSurvey(merged, remote) ? 'ok' : await cloudWriteIfUnchanged(key, merged, got.row);
+  }
+  if(result !== 'ok') merged = local;
+  else {
+    saveSchSurveyBase(key, merged);
+    if(!sameSchLeaveSurvey(merged, local) && schKey === schStKey(schMonth)){
+      saveSchLeaveSurvey(m, merged);
+      schData = persistSchLeaveSurveyToSchedule(m, local);
+      renderSchedule(m);
+    } else if(!sameSchLeaveSurvey(merged, local)) merged = local;
+  }
+  var results = await Promise.all([
+    cloudUpsert(schKey, schData),
+    cloudUpsert(appliedKey, merged),
+    syncToWorkWidget(m, schData)
+  ]);
+  return {saved: result==='ok' && !!results[0] && !!results[1], widget: !!results[2]};
 }
 
 function setActiveSchLeaveSurvey(m){
@@ -2525,9 +2654,15 @@ function getScheduleRowCheck(row, slots){
 
   var missing = requiredNames.filter(function(name){ return !seen[name]; });
   var extra = assigned.filter(function(name){ return requiredNames.indexOf(name) === -1; });
-  var ok = requiredNames.length > 0 && !missing.length && !duplicates.length && !extra.length && assigned.length === requiredNames.length;
+  /* 필수 근무 칸은 네 칸 체계가 시작되는 2027년부터 확인 */
+  var emptyRequired = schYear < 2027 ? [] : slots.filter(function(s){
+    var cell = row[s.key] || {};
+    return s.required && (!cell.worker || cell.leave || cell.trip || cell.gong);
+  }).map(function(s){ return s.label; });
+  var ok = requiredNames.length > 0 && !missing.length && !duplicates.length && !extra.length && assigned.length === requiredNames.length && !emptyRequired.length;
   var parts = [];
   if(!requiredNames.length) parts.push('근무표 인원을 먼저 등록하세요');
+  if(emptyRequired.length) parts.push('필수 근무 없음: ' + emptyRequired.join(', '));
   if(missing.length) parts.push('미입력: ' + missing.join(', '));
   if(duplicates.length) parts.push('중복: ' + duplicates.join(', '));
   if(extra.length) parts.push('목록 외: ' + extra.join(', '));
@@ -2614,32 +2749,47 @@ function applySchLeaveSurveyToData(m, data, survey, prevSurvey){
       }
     });
 
-    leaveKeys.forEach(function(key){
-      if(leaveAssignments[key]) return;
-      var cell = row[key] || {worker:'', leave:false};
-      if(isAbsence(cell) && cell.worker && absWanted[cell.worker] && !assignedLeave[cell.worker]){
-        leaveAssignments[key] = absenceCell(cell.worker, absWanted[cell.worker]);
-        assignedLeave[cell.worker] = true;
+    /* 조출A·조출B는 해당 칸, 정상은 정상1·정상2 중 빈 칸 */
+    function pickKey(keys, name, keepPlace){
+      var free = keys.filter(function(key){ return !leaveAssignments[key] && !shiftAssign[key]; });
+      function holds(key){ return row[key].worker === name; }
+      function replaceable(key){
+        var w = row[key].worker;
+        return !w || offSet[w] || absWanted[w] || shiftWanted[w] || prevAutoAbs.indexOf(w) !== -1 || prevAutoShift.indexOf(w) !== -1;
       }
+      return (keepPlace && free.find(holds)) || free.find(replaceable) || free[0];
+    }
+    var shiftAssign = {};
+    var shiftWanted = {};
+    var prevAutoShift = [];
+    var shiftKeys = {5:['a'], 6:['b'], 7:CENTER === 'jindo' ? ['c','d'] : []};
+    [5,6,7].forEach(function(st){
+      prevAutoShift = prevAutoShift.concat(surveyNamesForDay(d, prevSurvey, st));
+      surveyNamesForDay(d, survey, st).forEach(function(name){ shiftWanted[name] = st; });
+    });
+    [5,6,7].forEach(function(st){
+      var names = sortScheduleNames(surveyNamesForDay(d, survey, st));
+      names.sort(function(x, y){
+        function place(name){
+          var i = shiftKeys[st].findIndex(function(key){ return row[key].worker === name; });
+          return i === -1 ? shiftKeys[st].length : i;
+        }
+        return place(x) - place(y);
+      });
+      names.forEach(function(name){
+        var key = pickKey(shiftKeys[st], name);
+        if(key) shiftAssign[key] = name;
+      });
     });
 
+    /* 필수 근무 칸(진도 정상1)은 다른 칸이 없을 때만 쓴다 */
+    var absKeys = CENTER === 'jindo' ? ['d','b','c'] : leaveKeys;
     absNames.forEach(function(name){
       if(assignedLeave[name]) return;
-      var openKey = leaveKeys.find(function(key){ return !leaveAssignments[key]; });
-      if(!openKey) return;
-      leaveAssignments[openKey] = absenceCell(name, absWanted[name]);
+      var key = pickKey(absKeys, name, CENTER !== 'jindo');
+      if(!key) return;
+      leaveAssignments[key] = absenceCell(name, absWanted[name]);
       assignedLeave[name] = true;
-    });
-
-    /* 조출A → 첫째 근무칸, 조출B → 둘째 근무칸 */
-    var shiftAssign = {};
-    var prevAutoShift = [];
-    [5,6].forEach(function(st, idx){
-      var slot = slots[idx];
-      prevAutoShift = prevAutoShift.concat(surveyNamesForDay(d, prevSurvey, st));
-      if(!slot || leaveAssignments[slot.key]) return;
-      var name = sortScheduleNames(surveyNamesForDay(d, survey, st))[0];
-      if(name) shiftAssign[slot.key] = name;
     });
     var shiftNames = {};
     Object.keys(shiftAssign).forEach(function(k){ shiftNames[shiftAssign[k]] = true; });
@@ -2748,7 +2898,7 @@ function renderSchLeaveSurvey(m, data, survey){
 }
 
 function schSurveyModeBarHtml(){
-  return SCH_SURVEY_TYPES.map(function(t){
+  return schSurveyTypes().map(function(t){
     var on = t.state === SCH_SURVEY_MODE;
     return '<button type="button" class="sch-mode-btn'+(on?' on':'')+'" data-sch-mode="'+t.state+'" style="'+
       (on ? 'background:'+t.bg+';color:'+t.fg+';border-color:'+t.fg : '')+'">'+t.label+'</button>';
@@ -2846,10 +2996,12 @@ function renderSchLeaveStats(m, data, survey){
 }
 
 /* 공휴일 — API 자동 로드, 연도별 캐시 */
-var HOLIDAYS = {}; /* { 'M-D': '공휴일명' } */
+var HOLIDAYS_BY_YEAR = {}; /* { 연도: { 'M-D': '공휴일명' } } */
 var HOLIDAY_API_KEY = '4063f2c2047eaf451ca47bba11369c953e228d145a62d2be87ad7af1d0f3960f';
 
 async function loadHolidays(year){
+  if(HOLIDAYS_BY_YEAR[year]) return;
+  HOLIDAYS_BY_YEAR[year] = {};
   var lsKey = 'hd_cache_' + year;
   var sbKey = 'holidays_' + year;
 
@@ -2859,8 +3011,8 @@ async function loadHolidays(year){
     if(lsRaw){
       var lsObj = JSON.parse(lsRaw);
       if(lsObj.map && Date.now() - lsObj.ts < 24*60*60*1000){
-        HOLIDAYS = lsObj.map;
-        if(typeof renderSchedule === 'function') renderSchedule(schMonth);
+        HOLIDAYS_BY_YEAR[year] = lsObj.map;
+        if(year === schYear) renderSchedule(schMonth);
         return; /* 캐시 유효 → 바로 종료 */
       }
     }
@@ -2871,9 +3023,9 @@ async function loadHolidays(year){
   if(row && row.payload && row.payload.map && row.payload.fetchedAt){
     var age = Date.now() - new Date(row.payload.fetchedAt).getTime();
     if(age < 30 * 24 * 60 * 60 * 1000){
-      HOLIDAYS = row.payload.map;
-      try{ localStorage.setItem(lsKey, JSON.stringify({map:HOLIDAYS, ts:Date.now()})); }catch(e){}
-      if(typeof renderSchedule === 'function') renderSchedule(schMonth);
+      HOLIDAYS_BY_YEAR[year] = row.payload.map;
+      try{ localStorage.setItem(lsKey, JSON.stringify({map:row.payload.map, ts:Date.now()})); }catch(e){}
+      if(year === schYear) renderSchedule(schMonth);
       return;
     }
   }
@@ -2898,25 +3050,24 @@ async function loadHolidays(year){
       map[mo+'-'+dy] = name;
     });
     if(Object.keys(map).length > 0){
-      HOLIDAYS = map;
+      HOLIDAYS_BY_YEAR[year] = map;
       try{ localStorage.setItem(lsKey, JSON.stringify({map:map, ts:Date.now()})); }catch(e){}
       cloudUpsert(sbKey, {map:map, fetchedAt:new Date().toISOString()});
     }
   }catch(e){
     /* 타임아웃·실패 시 Supabase 구데이터 사용 */
-    if(row && row.payload && row.payload.map) HOLIDAYS = row.payload.map;
+    if(row && row.payload && row.payload.map) HOLIDAYS_BY_YEAR[year] = row.payload.map;
   }
 
-  if(typeof renderSchedule === 'function') renderSchedule(schMonth);
+  if(year === schYear) renderSchedule(schMonth);
 }
 
-function schDOW(m,d){
-  return ['일','월','화','수','목','금','토'][new Date(SCH_YEAR,m-1,d).getDay()];
-}
-function schIsWeekend(m,d){ var w=new Date(SCH_YEAR,m-1,d).getDay(); return w===0||w===6; }
-function schIsSat(m,d){ return new Date(SCH_YEAR,m-1,d).getDay()===6; }
-function schIsHoliday(m,d){ return !!(HOLIDAYS[m+'-'+d]); }
-function schHolidayName(m,d){ return HOLIDAYS[m+'-'+d]||''; }
+function schDay(m,d,year){ return new Date(year||schYear,m-1,d).getDay(); }
+function schDOW(m,d){ return ['일','월','화','수','목','금','토'][schDay(m,d)]; }
+function schIsWeekend(m,d,year){ var w=schDay(m,d,year); return w===0||w===6; }
+function schIsSat(m,d){ return schDay(m,d)===6; }
+function schHolidayName(m,d,year){ return (HOLIDAYS_BY_YEAR[year||schYear]||{})[m+'-'+d]||''; }
+function schIsHoliday(m,d,year){ return !!schHolidayName(m,d,year); }
 
 function buildSchTabs(){
   updateSchMonthLabel();
@@ -2944,17 +3095,10 @@ function schNavNext(){
 async function changeSchMonth(m){
   schMonth=m;
   updateSchMonthLabel();
+  loadHolidays(schYear);
   setActiveSchInspectors(m);
-  setActiveVisInspectors(m);
   renderSchedule(m);
-  var rows=await Promise.all([cloudFetch(schStKey(m)), cloudFetch(schLeaveSurveyKey(m))]);
-  if(rows[0] && rows[0].payload){
-    localStorage.setItem(schStKey(m),JSON.stringify(rows[0].payload));
-  }
-  if(rows[1] && rows[1].payload){
-    saveSchLeaveSurvey(m, rows[1].payload);
-  }
-  renderSchedule(m);
+  await loadSchMonthFromCloud(m);
 }
 
 function schHuumuCellHtml(d,row){
@@ -2971,7 +3115,7 @@ function schHuumuCellHtml(d,row){
   return html;
 }
 
-function schCellHtml(slot,d,val,hasLeave){
+function schCellHtml(slot,d,val,hasLeave,hideLeaveBtn){
   var opts=SCH_INSPECTORS.map(function(n){
     return '<option value="'+escHtml(n)+'"'+(val.worker===n?' selected':'')+'>'+escHtml(n)+'</option>';
   }).join('');
@@ -2979,8 +3123,10 @@ function schCellHtml(slot,d,val,hasLeave){
   var isGong=!val.leave && !isTrip && !!val.gong;
   var leaveActive=val.leave?' active':(isTrip?' trip':(isGong?' gong':''));
   var cellLeave=val.leave?' cell-leave':(isTrip?' cell-trip':(isGong?' cell-gong':''));
+  /* 이미 연가·출장·공가로 저장된 칸은 버튼을 남겨 표시가 보이게 한다 */
+  var btnHidden=hideLeaveBtn && !leaveActive;
   var leaveBtn=hasLeave
-    ? '<button class="sch-leave-btn'+leaveActive+'" id="sch_'+slot+'_'+d+'_lv" title="한 번: 연가 / 두 번: 출장 / 세 번: 공가 / 네 번: 취소" onclick="toggleLeave(\''+slot+'\','+d+')">'+(isTrip?'출':(isGong?'공':'연'))+'</button>'
+    ? '<button'+(btnHidden?' style="display:none"':'')+' class="sch-leave-btn'+leaveActive+'" id="sch_'+slot+'_'+d+'_lv" title="한 번: 연가 / 두 번: 출장 / 세 번: 공가 / 네 번: 취소" onclick="toggleLeave(\''+slot+'\','+d+')">'+(isTrip?'출':(isGong?'공':'연'))+'</button>'
     : '';
   return '<td class="'+cellLeave+'" id="sch_td_'+slot+'_'+d+'">'+
     '<div class="sch-cell">'+
@@ -3025,7 +3171,7 @@ function renderSchedule(m){
       : '<td class="'+dowClass+'">'+dow+'</td>';
 
     var cellsHtml='';
-    slots.forEach(function(s){ cellsHtml+=schCellHtml(s.key,d,row[s.key],s.leave); });
+    slots.forEach(function(s){ cellsHtml+=schCellHtml(s.key,d,row[s.key],s.leave,s.hideLeaveBtn); });
     cellsHtml+=schHuumuCellHtml(d,row);
     cellsHtml+='<td><div class="note-wrap"><input class="note-in" type="text" id="sch_note_'+d+'" value="'+escHtml(row.note||'')+'"><span class="note-icon" tabindex="0">i<span class="note-tip"></span></span></div></td>';
     cellsHtml+='<td class="sch-check-cell" id="sch_check_'+d+'"><div class="sch-check-mark '+rowCheck.className+'" title="'+escHtml(rowCheck.title)+'">'+rowCheck.text+'</div></td>';
@@ -3165,7 +3311,7 @@ async function syncToWorkWidget(m, schData){
     var coreData = await fetchWWState('core');
     var usersData = await fetchWWState('users');
 
-    var cName = centerLabel(); /* '진도' 또는 '남강' */
+    var cName = centerLabel().replace(/센터$/,''); /* 공유 앱에는 '진도'로 등록돼 있음 */
 
     /* ─── core 데이터 준비 ─── */
     var centers = (coreData && Array.isArray(coreData.centers)) ? JSON.parse(JSON.stringify(coreData.centers)) : [];
@@ -3195,7 +3341,7 @@ async function syncToWorkWidget(m, schData){
 
     /* ─── 근무유형: 라벨로 기존 항목 찾거나 없으면 생성 ─── */
     var slots = getSlots();
-    var slotColorMap = {a:4, b:0, c:6};
+    var slotColorMap = {a:4, b:0, c:6, d:1};
 
     function findOrCreateWorkType(label, colorIdx){
       /* 동일 centerId + dispatchSiteId에서 라벨 매칭 */
@@ -3216,7 +3362,8 @@ async function syncToWorkWidget(m, schData){
 
     var slotTypeMap = {};
     slots.forEach(function(s){
-      var label = '근무'+s.key.toUpperCase(); /* '근무A', '근무B', '근무C' */
+      /* 공유 앱의 기존 유형(근무A·B·C)을 그대로 쓰고, 진도 정상 근무만 새 이름 */
+      var label = /^정상/.test(s.label) ? s.label : '근무'+s.key.toUpperCase();
       slotTypeMap[s.key] = findOrCreateWorkType(label, slotColorMap[s.key] !== undefined ? slotColorMap[s.key] : 4);
     });
     var offTypeId = findOrCreateWorkType('휴무', 7);
@@ -3256,7 +3403,7 @@ async function syncToWorkWidget(m, schData){
     }
 
     /* ─── 스케줄 변환 ─── */
-    var monthPrefix = SCH_YEAR+'-'+pad2(m)+'-';
+    var monthPrefix = schYear+'-'+pad2(m)+'-';
     Object.keys(userProfiles).forEach(function(k){
       if(userProfiles[k].dispatchSiteId !== dispatchSiteId || !userSchedules[k]) return;
       Object.keys(userSchedules[k]).forEach(function(ds){
@@ -3266,7 +3413,7 @@ async function syncToWorkWidget(m, schData){
     var days = DAYS_IN[m] || 31;
     for(var d=1; d<=days; d++){
       var row = schData[d] || {};
-      var dateStr = SCH_YEAR+'-'+pad2(m)+'-'+pad2(d);
+      var dateStr = schYear+'-'+pad2(m)+'-'+pad2(d);
 
       /* 근무 슬롯 (A/B/C) — leave:true이면 연가로 등록 */
       slots.forEach(function(s){
@@ -3316,12 +3463,8 @@ async function saveSchedule(){
   var data=collectSchData(schMonth);
   saveSchLeaveSurvey(schMonth, SCH_LEAVE_SURVEY);
   localStorage.setItem(schStKey(schMonth),JSON.stringify(data));
-  var results=await Promise.all([
-    cloudUpsert(schStKey(schMonth),data),
-    cloudUpsert(schLeaveSurveyKey(schMonth),SCH_LEAVE_SURVEY),
-    syncToWorkWidget(schMonth, data)
-  ]);
-  var ok=!!(results[0] && results[1] && results[2]);
+  var result=await saveSchToCloud(schMonth, data);
+  var ok=result.saved && result.widget;
   showToast(ok?'근무표 저장 및 동기화 완료':'근무표 저장 완료 (일부 동기화 실패)');
 }
 
@@ -3530,7 +3673,7 @@ function drawCalendarBlock(ws, m, data, slots, startRow){
   R++;
 
   var rowBase=R;
-  var firstDow=new Date(SCH_YEAR,m-1,1).getDay();
+  var firstDow=schDay(m,1);
   var rowHeightPerLine=15;
 
   for(var d=1;d<=days;d++){
@@ -3597,7 +3740,7 @@ function drawCalendarBlock(ws, m, data, slots, startRow){
   var noteLines=slots.map(function(s,i){
     var color=SLOT_COLORS[i%SLOT_COLORS.length];
     return {
-      text:(i>0?' / ':'')+s.label.replace(/\s*\(.*\)/,'')+' '+s.time,
+      text:(i>0?' / ':'')+s.label.replace(/\s*\(.*\)/,'')+(s.time?' '+s.time:''),
       font:{size:9,name:'맑은 고딕',color:{argb:color},bold:true}
     };
   });
@@ -3663,6 +3806,7 @@ function showPage(name){
   }
   if(name==='schedule'){
     renderSchedule(schMonth);
+    refreshSchSurvey(schMonth);
   }
   if(name==='dispatch'){
     var df = document.getElementById('dispatchFrame');
@@ -3764,25 +3908,9 @@ function cpCopyCustom(){
 /* 근무표 초기화 */
 buildSchTabs();
 loadHolidays(SCH_YEAR); /* API에서 당해연도 공휴일 로드 */
-(async function(){
-  var row=await cloudFetch(schStKey(schMonth));
-  if(row && row.payload){
-    localStorage.setItem(schStKey(schMonth),JSON.stringify(row.payload));
-    renderSchedule(schMonth);
-  }
-})();
-(async function(){
-  var rows=await Promise.all([cloudFetch(schStKey(schMonth)), cloudFetch(schLeaveSurveyKey(schMonth))]);
-  if(rows[0] && rows[0].payload){
-    localStorage.setItem(schStKey(schMonth),JSON.stringify(rows[0].payload));
-  }
-  if(rows[1] && rows[1].payload){
-    saveSchLeaveSurvey(schMonth, rows[1].payload);
-  }
-  renderSchedule(schMonth);
-})();
+loadSchMonthFromCloud(schMonth);
 </script>
-<script src="schedule-image.js?v=20261031-1"></script>
+<script src="schedule-image.js?v=20261220-1"></script>
 <script src="mokpo.js?v=20261202-11"></script>
 </body>
 </html>

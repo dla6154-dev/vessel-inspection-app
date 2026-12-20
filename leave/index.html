@@ -1,0 +1,219 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex">
+<title>진도센터 휴무 신청</title>
+<style>
+:root{--ink:#1d2733;--sub:#66717e;--line:#dcdfe3;--navy:#1a4f8a;--red:#c62828;--blue:#2563b8}
+*{box-sizing:border-box;margin:0}
+html{scrollbar-width:none}
+body{font-family:"Noto Sans KR","Malgun Gothic",sans-serif;background:#fff;color:var(--ink);height:100vh;height:100dvh;display:flex;flex-direction:column}
+button{font:inherit;color:inherit;cursor:pointer}
+button:focus-visible{outline:3px solid #8bb4e3;outline-offset:-3px}
+.msg{background:#fff4d6;color:#7a5600;font-size:14px;text-align:center;padding:8px 12px}
+.msg button{border:0;background:none;text-decoration:underline;font-weight:700;min-height:32px;padding:0 6px}
+[hidden]{display:none!important}
+.month{display:flex;justify-content:space-between;align-items:center;padding:8px 12px}
+.month b{font-size:18px}
+.month button{width:44px;height:44px;border:1px solid var(--line);border-radius:8px;background:#fff;font-size:20px}
+.wrap{flex:1;min-height:0;overflow-y:auto;scrollbar-width:none;border-top:1px solid var(--line)}
+table{width:100%;border-collapse:separate;border-spacing:0;table-layout:fixed}
+th,td{border-bottom:1px solid var(--line);border-right:1px solid var(--line);padding:0;height:44px;text-align:center}
+th:last-child,td:last-child{border-right:0}
+thead th{position:sticky;top:0;background:#eef1f4;z-index:1;height:48px}
+.d{width:58px;font-size:15px;font-weight:700;background:#f7f8f9}
+.d small{font-size:12px;font-weight:500;margin-left:3px}
+.d i{display:block;font-style:normal;font-size:10px;font-weight:500;line-height:1.1}
+.red{color:var(--red)}.blue{color:var(--blue)}
+thead button,td button{width:100%;height:100%;border:0;background:none;font-size:15px;font-weight:700;display:block}
+thead th.me{background:var(--navy);color:#fff}
+td button{font-size:14px}
+tr.off td,tr.off .d{background:#fffbea}
+td.me{background:#eaf2fb!important}
+td.other button{cursor:default}
+.dock{border-top:1px solid var(--line);padding:10px 12px calc(10px + env(safe-area-inset-bottom))}
+.dock p{font-size:13px;color:var(--sub);margin-bottom:8px}
+.dock p b{color:var(--ink)}
+.dock p b.red{color:var(--red)}
+.types{display:grid;grid-template-columns:repeat(4,1fr);gap:6px}
+.types button{height:44px;border:1px solid var(--line);border-radius:8px;background:#fff;font-size:14px;font-weight:600}
+.save{width:100%;height:48px;margin-top:8px;border:0;border-radius:10px;background:var(--navy);color:#fff;font-size:16px;font-weight:700}
+.month button:disabled{opacity:.35}
+.save:disabled{background:#b9c2cc}
+</style>
+</head>
+<body>
+<div class="msg" id="msg" role="status" hidden></div>
+<div class="month"><button id="prev" aria-label="이전 달">‹</button><b id="title"></b><button id="next" aria-label="다음 달">›</button></div>
+<div class="wrap" id="wrap"><table><thead id="head"></thead><tbody id="body"></tbody></table></div>
+<div class="dock"><p id="guide"></p><div class="types" id="types"></div><button class="save" id="save" disabled>저장</button></div>
+<script>
+/* PC 휴무표 조사(index.html)와 같은 자료를 쓴다. 상태 번호도 같아야 한다. */
+var API='https://fnpsaypaxpxyyqmrqwai.supabase.co/rest/v1/vessel_inspection_sync';
+var HDR={'Content-Type':'application/json','apikey':'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImZucHNheXBheHB4eXlxbXJxd2FpIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzM5OTc1NzYsImV4cCI6MjA4OTU3MzU3Nn0.yZir2n-zxnbedVdIKwpqJAnWjuwEp96jIYjOY6cNPe4'};
+HDR.Authorization='Bearer '+HDR.apikey;
+var DEFAULT_PEOPLE=['김보람','김주인','임현우','정진일'];
+var TYPES=[[1,'휴무','#d1fae5','#047857'],[2,'연가','#ffedd5','#c2410c'],[4,'공가','#fce7f3','#9d174d'],[3,'출장','#dbeafe','#1d4ed8'],[5,'조출A','#fef3c7','#92400e'],[6,'조출B','#ede9fe','#5b21b6'],[7,'정상','#e0f2fe','#075985']];
+var FIRST=2027*12; /* 네 명 근무가 시작되는 2027년 1월부터 */
+var now=new Date(), ym=Math.max(FIRST, now.getFullYear()*12+now.getMonth()+1); /* 다음 달 신청 화면 */
+var me='', mode=1, config={}, server={}, holidays={}, edits={}, ready=false, saving=false, loadSeq=0;
+try{ me=localStorage.getItem('leave_me')||''; }catch(e){}
+var $=function(id){return document.getElementById(id);};
+function esc(v){return String(v).replace(/&/g,'&amp;').replace(/"/g,'&quot;').replace(/</g,'&lt;').replace(/>/g,'&gt;');}
+function Y(){return Math.floor(ym/12);} function M(){return ym%12+1;}
+function surveyKey(){return 'vis_sch_leave_survey_'+Y()+'_'+M();}
+function type(n){return TYPES.find(function(t){return t[0]===n;});}
+
+async function getRow(key){
+  var ctrl=new AbortController(), timer=setTimeout(function(){ctrl.abort();},10000);
+  try{
+    var r=await fetch(API+'?key=eq.'+encodeURIComponent(key)+'&select=payload,updated_at',{headers:HDR,cache:'no-store',signal:ctrl.signal});
+    if(!r.ok) throw new Error(r.status);
+    return (await r.json())[0]||null;
+  } finally { clearTimeout(timer); }
+}
+/* 읽은 뒤 다른 사람이 저장했으면 false */
+async function writeIfUnchanged(key,payload,row){
+  var body=JSON.stringify({key:key,payload:payload,updated_at:new Date().toISOString()}), r;
+  if(!row){
+    r=await fetch(API,{method:'POST',headers:HDR,body:body});
+    if(r.status===409) return false;
+    if(!r.ok) throw new Error(r.status);
+    return true;
+  }
+  r=await fetch(API+'?key=eq.'+encodeURIComponent(key)+'&updated_at=eq.'+encodeURIComponent(row.updated_at),
+    {method:'PATCH',headers:Object.assign({},HDR,{Prefer:'return=representation'}),body:body});
+  if(!r.ok) throw new Error(r.status);
+  return (await r.json()).length>0;
+}
+function withEdits(survey,e){
+  var out=JSON.parse(JSON.stringify(survey||{}));
+  Object.keys(e||{}).forEach(function(p){
+    Object.keys(e[p]).forEach(function(d){
+      if(e[p][d]){ (out[p]||(out[p]={}))[d]=e[p][d]; }
+      else if(out[p]) delete out[p][d];
+    });
+    if(out[p]&&!Object.keys(out[p]).length) delete out[p];
+  });
+  return out;
+}
+function dirty(){return Object.keys(edits).length>0;}
+
+/* PC 근무표와 같은 순서: 그 달 인원 → 추가 인원 → 조사표에 있는 이름 */
+function people(view){
+  var months=config.visInspectorMonths||{}, list=null;
+  for(var m=M();m>=1&&!(list&&list.length);m--){
+    var v=months[Y()+'_'+(m<10?'0':'')+m];
+    if(v) list=v.filter(function(x){return x&&x.name&&x.carry!==false;}).map(function(x){return x.name;});
+    if(v&&m===M()) break;
+  }
+  if(!list||!list.length) list=DEFAULT_PEOPLE.slice();
+  return list.concat(config.schInspectors||[],Object.keys(view)).filter(function(n,i,a){return a.indexOf(n)===i;});
+}
+function say(text,retry){
+  $('msg').hidden=!text;
+  $('msg').innerHTML=esc(text||'')+(retry?'<button id="retry">다시 시도</button>':'');
+  if(retry) $('retry').onclick=load;
+}
+function note(view,names){
+  var d=note.day; if(!d) return '';
+  var st=function(p){return (view[p]||{})[d];}, mine=st(me);
+  if(mine>=1&&mine<=4){
+    var off=names.filter(function(p){return st(p)>=1&&st(p)<=4;}).length;
+    if(names.length-off<2) return d+'일은 '+off+'명이 빠져 근무할 사람이 모자랍니다.';
+  }
+  if(mine===5||mine===6){
+    if(names.some(function(p){return p!==me&&st(p)===mine;})) return d+'일 '+type(mine)[1]+'에 이미 다른 사람이 있습니다.';
+  }
+  return '';
+}
+function draw(){
+  var view=withEdits(server,edits[surveyKey()]), names=people(view);
+  if(me&&ready&&names.indexOf(me)===-1) me='';
+  $('title').textContent=Y()+'년 '+M()+'월';
+  $('prev').disabled=ym<=FIRST;
+  $('head').innerHTML='<tr><th class="d">날짜</th>'+names.map(function(p){return '<th class="'+(p===me?'me':'')+'"><button data-p="'+esc(p)+'" aria-pressed="'+(p===me)+'">'+esc(p)+'</button></th>';}).join('')+'</tr>';
+  var h='',n=new Date(Y(),M(),0).getDate();
+  for(var d=1;d<=n;d++){
+    var w=new Date(Y(),M()-1,d).getDay(),hol=holidays[M()+'-'+d];
+    h+='<tr class="'+(w===0||w===6||hol?'off':'')+'"><th class="d '+(w===0||hol?'red':w===6?'blue':'')+'">'+d+'<small>'+'일월화수목금토'[w]+'</small>'+(hol?'<i>'+esc(hol)+'</i>':'')+'</th>'+
+      names.map(function(p){var t=type(Number((view[p]||{})[d]));
+        return '<td class="'+(p===me?'me':'other')+'"><button data-c="'+esc(p)+'" data-d="'+d+'" aria-label="'+esc(p)+' '+d+'일 '+(t?t[1]:'비어 있음')+'"'+(t?' style="background:'+t[2]+';color:'+t[3]+'"':'')+'>'+(t?t[1]:'')+'</button></td>';}).join('')+'</tr>';
+  }
+  $('body').innerHTML=h;
+  var warn=me?note(view,names):'';
+  $('guide').innerHTML=warn?'<b class="red">'+esc(warn)+'</b>':me?'<b>'+esc(me)+'님</b> 칸을 누르세요. 다시 누르면 지워집니다.':'<b>표 맨 위에서 본인 이름을 먼저 누르세요.</b>';
+  $('types').innerHTML=TYPES.map(function(t){return '<button data-t="'+t[0]+'" aria-pressed="'+(mode===t[0])+'"'+(mode===t[0]?' style="background:'+t[2]+';color:'+t[3]+';border:2px solid '+t[3]+'"':'')+'>'+t[1]+'</button>';}).join('');
+  $('save').disabled=!dirty()||saving;
+  $('save').textContent=saving?'저장 중...':'저장';
+}
+async function load(){
+  var seq=++loadSeq; ready=false; say('불러오는 중...');
+  try{
+    var rows=await Promise.all([getRow(surveyKey()),getRow('vis_config'),getRow('holidays_'+Y()).catch(function(){return null;})]);
+    if(seq!==loadSeq) return;
+    server=(rows[0]&&rows[0].payload)||{};
+    config=(rows[1]&&rows[1].payload)||{};
+    holidays=(rows[2]&&rows[2].payload&&rows[2].payload.map)||{};
+    ready=true; say('');
+  }catch(e){
+    if(seq!==loadSeq) return;
+    say('불러오지 못했습니다. 인터넷 연결을 확인해 주세요.',true);
+  }
+  draw();
+}
+function move(step){ ym+=step; server={}; holidays={}; note.day=0; $('wrap').scrollTop=0; draw(); load(); }
+
+async function save(){
+  if(saving||!dirty()) return;
+  saving=true; $('wrap').inert=true; draw(); say('');
+  var ok=true;
+  try{
+    for(var key of Object.keys(edits)){
+      var done=false;
+      for(var i=0;i<8&&!done;i++){
+        var row=await getRow(key), merged=withEdits(row&&row.payload,edits[key]);
+        if(i===0){
+          /* PC 근무표에 이미 반영된 내용을 남겨, 휴대폰에서 지운 표시가 근무표에서도 지워지게 한다 */
+          var a=await fetch(API,{method:'POST',headers:Object.assign({},HDR,{Prefer:'resolution=ignore-duplicates'}),
+            body:JSON.stringify({key:key.replace('survey','applied'),payload:(row&&row.payload)||{},updated_at:new Date().toISOString()})});
+          if(!a.ok&&a.status!==409) throw new Error(a.status);
+        }
+        done=await writeIfUnchanged(key,merged,row);
+        if(done){ if(key===surveyKey()) server=merged; }
+        else await new Promise(function(r){setTimeout(r,100+Math.random()*300);});
+      }
+      if(!done) throw new Error('conflict');
+      delete edits[key];
+    }
+  }catch(e){ ok=false; }
+  saving=false; $('wrap').inert=false; note.day=0; draw();
+  if(ok) $('save').textContent='저장됨';
+  else say('저장하지 못했습니다. 입력한 내용은 그대로 있으니 저장을 다시 눌러 주세요.');
+}
+$('head').onclick=function(e){
+  var b=e.target.closest('[data-p]'); if(!b||!ready||saving) return;
+  me=b.dataset.p; note.day=0; try{localStorage.setItem('leave_me',me);}catch(x){} draw();
+};
+$('body').onclick=function(e){
+  var b=e.target.closest('[data-c]'); if(!b||!ready||saving||b.dataset.c!==me) return;
+  var d=b.dataset.d, k=surveyKey(), was=Number((server[me]||{})[d])||0;
+  var cur=Number((withEdits(server,edits[k])[me]||{})[d])||0, next=cur===mode?0:mode;
+  var mine=(edits[k]||(edits[k]={}))[me]||(edits[k][me]={});
+  if(next===was) delete mine[d]; else mine[d]=next;
+  if(!Object.keys(mine).length) delete edits[k][me];
+  if(!Object.keys(edits[k]).length) delete edits[k];
+  note.day=next?d:0; draw();
+};
+$('types').onclick=function(e){var b=e.target.closest('[data-t]');if(b){mode=Number(b.dataset.t);draw();}};
+$('prev').onclick=function(){if(!saving&&ym>FIRST) move(-1);};
+$('next').onclick=function(){if(!saving) move(1);};
+$('save').onclick=save;
+window.addEventListener('beforeunload',function(e){if(dirty()) e.preventDefault();});
+document.addEventListener('visibilitychange',function(){if(!document.hidden&&!saving) load();});
+draw(); load();
+</script>
+</body>
+</html>

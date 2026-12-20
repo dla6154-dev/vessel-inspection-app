@@ -2,8 +2,10 @@
 (function (root) {
   'use strict';
   var W = 595.28, H = 841.89, M = 28, CW = W - M * 2;
-  var colors = [['#eaf4ed', '#2e7046'], ['#f1ebfa', '#7542a5'], ['#e9f1fb', '#30649b']];
+  var colors = [['#eaf4ed', '#2e7046'], ['#f1ebfa', '#7542a5'], ['#e9f1fb', '#30649b'], ['#fdf0e3', '#a35a17']];
   var ink = '#20344d', muted = '#708095', line = '#d6dfe8';
+  function slotName(s) { return String(s.label || s.key.toUpperCase()).replace(/\s*\(.*\)/, ''); }
+  function office(center) { return /센터$/.test(center) ? center : center + '사무소'; }
   function model(input) {
     var days = new Date(input.year, input.month, 0).getDate();
     var first = new Date(input.year, input.month - 1, 1).getDay();
@@ -58,7 +60,7 @@
     return lines;
   }
   function heading(ctx, m, continued) {
-    text(ctx, m.center + '사무소 근무표', M, 40, 19, ink, true);
+    text(ctx, office(m.center) + ' 근무표', M, 40, 19, ink, true);
     text(ctx, m.year + '년 ' + m.month + '월' + (continued ? ' · 비고 계속' : ''), W - M, 39, 13, ink, true, 'right');
   }
   function calendar(ctx, m) {
@@ -67,7 +69,7 @@
     m.slots.forEach(function (s, i) {
       var c = colors[i % colors.length], x = M + i * (legendW + gap);
       ctx.fillStyle = c[0]; ctx.fillRect(x, 54, legendW, 23);
-      text(ctx, s.key.toUpperCase() + '  ' + s.time, x + legendW / 2, 70, 10, c[1], true, 'center', legendW - 12);
+      text(ctx, slotName(s) + (s.time ? '  ' + s.time : ''), x + legendW / 2, 70, 10, c[1], true, 'center', legendW - 12);
     });
     var top = 87, dayH = 20, rowH = Math.min(49, 235 / m.weeks), colW = CW / 7;
     ['일', '월', '화', '수', '목', '금', '토'].forEach(function (s, i) {
@@ -82,12 +84,15 @@
         ctx.strokeStyle = line; ctx.lineWidth = .6; ctx.strokeRect(x, y, colW, rowH);
         if (day < 1 || day > m.days) continue;
         text(ctx, day, x + 6, y + 12, 9, c === 0 ? '#ba4141' : c === 6 ? '#376bab' : ink, true);
-        var badgeH = Math.min(14, (rowH - 17) / m.slots.length);
+        // 근무자가 3명 이상이면 날짜 옆 공간까지 써서 글씨 크기를 확보한다.
+        var dense = m.cells[day - 1].work.length > 2;
+        var badgeTop = dense ? 3 : 15, badgeX = dense ? 19 : 5, badgeW = colW - badgeX - (dense ? 3 : 5);
+        var badgeH = Math.min(14, (rowH - badgeTop - 2) / Math.max(2, m.cells[day - 1].work.length));
         m.cells[day - 1].work.forEach(function (work, j) {
-          var color = colors[work.index % colors.length], by = y + 15 + j * badgeH;
-          ctx.fillStyle = color[0]; ctx.fillRect(x + 5, by, colW - 10, badgeH - 1);
-          text(ctx, m.slots[work.index].key.toUpperCase() + '  ' + work.worker,
-            x + colW / 2, by + (badgeH - 1) / 2 + 2.8, Math.min(9, badgeH - 2), color[1], true, 'center', colW - 15);
+          var color = colors[work.index % colors.length], by = y + badgeTop + j * badgeH;
+          ctx.fillStyle = color[0]; ctx.fillRect(x + badgeX, by, badgeW, badgeH - 1);
+          text(ctx, slotName(m.slots[work.index]) + '  ' + work.worker,
+            x + badgeX + badgeW / 2, by + (badgeH - 1) / 2 + (dense ? 2.4 : 2.8), Math.min(9, badgeH - (dense ? 1.5 : 2)), color[1], true, 'center', badgeW - (dense ? 4 : 5));
         });
       }
     }
@@ -164,7 +169,7 @@
     var button = document.getElementById('schImageButton');
     if (button.disabled) return;
     var label = button.textContent;
-    var input = { year: SCH_YEAR, month: schMonth, center: centerLabel(), people: SCH_INSPECTORS.slice(),
+    var input = { year: schYear, month: schMonth, center: centerLabel(), people: SCH_INSPECTORS.slice(),
       slots: getSlots().map(function (s) { return Object.assign({}, s); }), data: collectSchData(schMonth) };
     button.disabled = true; button.textContent = '그림 생성 중…';
     try {
@@ -178,7 +183,7 @@
       var close = document.createElement('button'); close.className = 'btn btn-surface'; close.textContent = '닫기'; close.style.cssText = 'position:absolute;right:20px;top:16px'; close.onclick = function () { dialog.close(); }; dialog.appendChild(close);
       urls.forEach(function (url, i) {
         var link = document.createElement('a'); link.className = 'btn btn-dl'; link.href = url;
-        link.download = input.year + '년_' + input.month + '월_' + input.center + '사무소_근무표_A4_2부' + (i ? '_비고' + i : '') + '.png';
+        link.download = input.year + '년_' + input.month + '월_' + office(input.center) + '_근무표_A4_2부' + (i ? '_비고' + i : '') + '.png';
         link.textContent = i ? '비고 별지 ' + i + ' 저장' : '그림 저장 (PNG)'; link.style.cssText = 'margin-bottom:12px;text-decoration:none'; dialog.appendChild(link);
         link.addEventListener('click', function (event) { saveOnMobile(event, link); });
         var img = document.createElement('img'); img.src = url; img.alt = input.month + '월 근무표 A4 두 부' + (i ? ' 비고 별지' : ''); img.style.cssText = 'display:block;width:100%;height:auto;margin-bottom:18px;box-shadow:0 1px 8px #20344d18'; dialog.appendChild(img);
