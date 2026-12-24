@@ -6,8 +6,11 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>출항 전 점검 횟수</title>
 <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
+<!-- 전용 프로그램(Electron)으로 열면 module/exports가 있어 엑셀 부품이 화면에 등록되지 않는다. 불러오는 동안만 숨긴다 -->
+<script>window.__nodeGlobals={};['module','exports','define'].forEach(function(k){ if(typeof window[k]!=='undefined'){ window.__nodeGlobals[k]=window[k]; window[k]=undefined; } });</script>
 <script src="vendor/xlsx-0.18.5.full.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/exceljs/4.4.0/exceljs.min.js"></script>
+<script>Object.keys(window.__nodeGlobals).forEach(function(k){ window[k]=window.__nodeGlobals[k]; });</script>
 <style>
 :root {
   --bg:#f4f3ef; --surface:#fff; --border:#e2e0d8; --border2:#ccc9be;
