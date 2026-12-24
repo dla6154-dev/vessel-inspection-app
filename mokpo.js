@@ -854,6 +854,12 @@ function setBody(){
   h+='<label class="btn btn-dl mk-sm" style="cursor:pointer">⬆ 근무편성표 엑셀 올리기<input type="file" accept=".xlsx,.xls,.xlsm" data-act="roster" style="display:none"></label>'+
      '<div class="mk-dim" style="margin-top:6px">"운항관리센터 근무 편성표(센터)" 엑셀을 그대로 올리면 됩니다. 연·월은 파일 안 날짜로 정해지며, 같은 달은 덮어씁니다.</div></div>';
   h+='<div class="mk-set-sec"><div class="section-title">현장업무 지정표</div>'+
+     '<div class="mk-ai-help"><b>지정표가 바뀌었을 때 (AI로 고치기)</b>'+
+     '<ol><li>아래 <b>AI용 프롬프트 복사</b>를 누릅니다. 지금 저장된 지정표가 프롬프트에 함께 들어갑니다.</li>'+
+     '<li>ChatGPT·Claude 등 쓰는 AI에 <b>새 지정표 그림(사진·캡처)</b>을 첨부하고, 복사한 프롬프트를 붙여넣어 보냅니다.</li>'+
+     '<li>AI가 준 코드 블록의 글을 복사해 아래 칸의 내용을 모두 지우고 붙여넣은 뒤 <b>저장</b>을 누릅니다.</li>'+
+     '<li>AI가 "확인 필요"라고 적은 곳은 그림과 비교해 직접 고칩니다. 저장 후 등록 화면에서 근무별 배가 맞게 나오는지 확인합니다.</li></ol>'+
+     '<button class="btn btn-surface mk-sm" data-act="plan-prompt">📋 AI용 프롬프트 복사</button></div>'+
      '<textarea id="mkPlanText" class="mk-plan" spellcheck="false">'+esc(S.planText)+'</textarea>'+
      '<div style="display:flex;gap:8px;margin-top:8px"><button class="btn btn-save mk-sm" data-act="plan-save">저장</button>'+
      '<button class="btn btn-surface mk-sm" data-act="plan-reset">12월 1일자 기본값으로</button></div>'+
@@ -875,6 +881,44 @@ async function uploadRoster(file){
     S.date=startOfDay(new Date(p.year,p.month-1, (S.date.getMonth()+1===p.month && S.date.getFullYear()===p.year)?S.date.getDate():1));
     render();
   }catch(e){ toast('근무표 읽기 실패: '+(e.message||e)); }
+}
+/* 새 지정표 그림을 AI에 넣어 지정표 글로 바꾸게 하는 프롬프트 (현재 저장된 지정표 포함) */
+function planPrompt(){
+  return [
+'첨부한 그림은 새 "운항관리센터 현장업무 지정표"입니다.',
+'아래 [현재 지정표 글]을 이 그림 내용에 맞게 고쳐서, 고친 전체 글만 코드 블록 하나로 주세요. 설명은 그 뒤에 "바뀐 점"으로 짧게 적어 주세요.',
+'',
+'[작성 규칙]',
+'1. 형식은 반드시 그대로 지킵니다.',
+'   - 근무 묶음 시작: [근무명 | 출근시간 | 근무표 칸 | 요일]',
+'   - 그 아래 한 줄에 배 하나: 출항시각 | 장소 | 선명 | 조건',
+'   - 칸 구분은 " | ", 시각은 07:00처럼 두 자리:두 자리',
+'2. 근무표 칸 이름은 A, B, C, D, D1, E, 정상, 연장A, 연장B1, 연장B2 만 씁니다.',
+'3. 조출 A는 통신실 근무라 배가 없으므로 조출 C와 묶어 [조출 A/C | 04:30 / 05:00 | A, C] 로 둡니다.',
+'4. 조출 D처럼 평일과 토·일 출근시간이 다르면 둘로 나눕니다.',
+'   - 평일: [조출 D | 05:30 | D | 월~금]',
+'   - 토·일: [조출 D1 | 08:00 | D1 | 토·일]',
+'   - 토·일 줄에는 평일 묶음의 배 중 토·일에도 운항하는 배를 넣습니다.',
+'5. "통신업무 12:30~13:30", "통신실 ... 통신업무 등"처럼 배가 아닌 줄은 넣지 않습니다.',
+'6. 배 옆에 (월~금), (토,일)이 있으면 조건 칸에 "월~금" 또는 "토·일"로 씁니다. 다음 날 새벽 출항이면 "익일"로 씁니다.',
+'7. 1/2호잔교 초쾌속선은 선명을 "초쾌속선"으로 그대로 씁니다.',
+'8. 선명과 장소는 [현재 지정표 글]에 있는 이름과 같게 씁니다. 새로 생긴 배만 그림에 적힌 대로 씁니다.',
+'9. 맨 위 # 줄은 날짜만 그림의 시행일로 바꾸고 나머지는 그대로 둡니다.',
+'10. 그림에서 글자가 흐려 확실하지 않은 것은 추측하지 말고 "바뀐 점"에 "확인 필요"로 적습니다.',
+'',
+'[현재 지정표 글]',
+S.planText || DEFAULT_PLAN_TEXT
+  ].join('\n');
+}
+async function copyPlanPrompt(){
+  var text=planPrompt();
+  try{ await navigator.clipboard.writeText(text); toast('AI용 프롬프트를 복사했습니다. AI에 새 지정표 그림과 함께 붙여넣으세요'); return; }catch(e){}
+  /* 복사가 막힌 환경: 직접 복사할 수 있게 창을 띄운다 */
+  var ta=document.createElement('textarea'); ta.value=text; document.body.appendChild(ta); ta.select();
+  var ok=false; try{ ok=document.execCommand('copy'); }catch(e){}
+  ta.remove();
+  if(ok) toast('AI용 프롬프트를 복사했습니다. AI에 새 지정표 그림과 함께 붙여넣으세요');
+  else window.prompt('아래 글을 모두 복사하세요 (Ctrl+C)', text);
 }
 async function savePlan(text){
   var groups=parsePlan(text);
@@ -952,6 +996,7 @@ function onClick(e){
   else if(a==='name'){ askName(); }
   else if(a==='xls-person'){ exportPerson(); }
   else if(a==='xls-ship'){ exportShip(); }
+  else if(a==='plan-prompt'){ copyPlanPrompt(); }
   else if(a==='plan-save'){ savePlan(document.getElementById('mkPlanText').value); }
   else if(a==='plan-reset'){ if(confirm('지정표를 12월 1일자 기본값으로 되돌릴까요? (저장을 눌러야 적용됩니다)')) document.getElementById('mkPlanText').value=DEFAULT_PLAN_TEXT; }
 }
@@ -1077,6 +1122,8 @@ css.textContent=[
 '.mk-agg th.mk-sticky,.mk-agg tfoot .mk-sticky{background:var(--bg)}',
 '.mk-no{color:var(--red);font-size:11px;margin-left:2px}',
 '.mk-set-sec{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius-lg);padding:16px;margin-bottom:12px}',
+'.mk-ai-help{margin:0 0 10px;padding:12px 14px;background:#f3f7fc;border:1px solid var(--border);border-radius:var(--radius);font-size:13px;line-height:1.7}',
+'.mk-ai-help ol{margin:6px 0 10px;padding-left:20px}',
 '.mk-plan{width:100%;min-height:420px;font-family:var(--mono);font-size:12px;line-height:1.6;padding:10px;border:1px solid var(--border);border-radius:var(--radius)}',
 '.mk-ov{position:fixed;inset:0;background:rgba(0,0,0,.35);z-index:500;display:flex;align-items:center;justify-content:center}',
 '.mk-dlg{background:var(--surface);border-radius:var(--radius-lg);padding:20px;width:min(440px,92vw)}',
