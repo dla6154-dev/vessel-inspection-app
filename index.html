@@ -3322,7 +3322,14 @@ async function syncToWorkWidget(m, schData){
     var workTypes = (coreData && Array.isArray(coreData.workTypes)) ? JSON.parse(JSON.stringify(coreData.workTypes)) : [];
 
     /* ─── 진도/남강 dispatchSite를 이름으로 찾아 실제 centerId/centerName 확인 ─── */
-    var dispatchSite = dispatchSites.find(function(d){ return d.name === cName; });
+    /* 진도는 2027년 1월부터 목포센터 소속 '진도'가 아니라 독립된 '진도센터'로 등록한다.
+       그 전 달은 기존 '진도'가 남아 있을 때만 그쪽에 저장한다. */
+    var oldSite = dispatchSites.find(function(d){ return d.name === cName; });
+    var useJindoCenter = CENTER === 'jindo' && (schYear >= 2027 || !oldSite);
+    if(useJindoCenter) cName = '진도센터';
+    var dispatchSite = useJindoCenter
+      ? dispatchSites.find(function(d){ return d.id === 'auto-dispatch-jindo'; })
+      : oldSite;
     var centerId, centerName, dispatchSiteId;
     if(dispatchSite){
       dispatchSiteId = dispatchSite.id;
@@ -3346,7 +3353,19 @@ async function syncToWorkWidget(m, schData){
     var slots = getSlots();
     var slotColorMap = {a:4, b:0, c:6, d:1};
 
-    function findOrCreateWorkType(label, colorIdx){
+    /* 진도센터 근무 이름. old는 바꾸기 전 이름으로, 있으면 같은 유형의 이름만 고쳐 쓴다 */
+    var JINDO_LABELS = {
+      a:{label:'조출A', old:'근무A'}, b:{label:'조출B', old:'근무B'},
+      c:{label:'정상A', old:'정상1'}, d:{label:'정상B', old:'정상2'}
+    };
+
+    function findOrCreateWorkType(label, colorIdx, oldLabel){
+      if(oldLabel && !workTypes.some(function(w){ return w.centerId === centerId && w.label === label; })){
+        var prev = workTypes.find(function(w){
+          return w.centerId === centerId && w.dispatchSiteId === dispatchSiteId && w.label === oldLabel;
+        });
+        if(prev){ prev.label = label; return prev.id; }
+      }
       /* 동일 centerId + dispatchSiteId에서 라벨 매칭 */
       var found = workTypes.find(function(w){
         return w.centerId === centerId && w.dispatchSiteId === dispatchSiteId && w.label === label;
@@ -3366,8 +3385,9 @@ async function syncToWorkWidget(m, schData){
     var slotTypeMap = {};
     slots.forEach(function(s){
       /* 공유 앱의 기존 유형(근무A·B·C)을 그대로 쓰고, 진도 정상 근무만 새 이름 */
-      var label = /^정상/.test(s.label) ? s.label : '근무'+s.key.toUpperCase();
-      slotTypeMap[s.key] = findOrCreateWorkType(label, slotColorMap[s.key] !== undefined ? slotColorMap[s.key] : 4);
+      var renamed = useJindoCenter ? JINDO_LABELS[s.key] : null;
+      var label = renamed ? renamed.label : /^정상/.test(s.label) ? s.label : '근무'+s.key.toUpperCase();
+      slotTypeMap[s.key] = findOrCreateWorkType(label, slotColorMap[s.key] !== undefined ? slotColorMap[s.key] : 4, renamed && renamed.old);
     });
     var offTypeId = findOrCreateWorkType('휴무', 7);
     var leaveTypeId = findOrCreateWorkType('연가', 2);
