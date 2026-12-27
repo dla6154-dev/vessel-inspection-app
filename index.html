@@ -470,6 +470,10 @@ td.cell-trip .sch-worker-sel{color:#1d4ed8;font-weight:700;background:transparen
       <span class="sidenav-icon">&#128202;</span>
       <span>출항 전 점검 횟수</span>
     </button>
+    <button class="sidenav-item" id="nav-duty" onclick="showPage('duty')" style="display:none">
+      <span class="sidenav-icon">&#128202;</span>
+      <span id="navDutyLabel">출항 전 점검 횟수(1월)</span>
+    </button>
     <button class="sidenav-item" id="nav-drone" onclick="showPage('drone')">
       <span class="sidenav-icon">🚁</span>
       <span>드론 전자서식</span>
@@ -551,6 +555,8 @@ td.cell-trip .sch-worker-sel{color:#1d4ed8;font-weight:700;background:transparen
 
 <!-- 목포: 현장업무 지정표 기반 출항 전 점검 등록 (mokpo.js) -->
 <div id="page-mokpo" class="page"></div>
+<!-- 진도: 2027년 1월부터 쓰는 지정표 기반 점검 등록 (mokpo.js) -->
+<div id="page-duty" class="page"></div>
 
 <div id="page-drone" class="page" style="padding:0;height:calc(100vh - 48px);">
   <iframe id="droneFrame" src="drone_forms.html" style="width:100%;height:100%;border:none;display:block;"></iframe>
@@ -3835,6 +3841,8 @@ function showPage(name){
   if(pageName==='mokpo' && window.MOKPO){
     MOKPO.show();
   }
+  if(name==='duty') JINDO_DUTY.show();
+  if(window.updateTopActions) updateTopActions();
   if(name==='schedule'){
     renderSchedule(schMonth);
     refreshSchSurvey(schMonth);
@@ -3942,6 +3950,6 @@ loadHolidays(SCH_YEAR); /* API에서 당해연도 공휴일 로드 */
 loadSchMonthFromCloud(schMonth);
 </script>
 <script src="schedule-image.js?v=20261220-1"></script>
-<script src="mokpo.js?v=20261227-1"></script>
+<script src="mokpo.js?v=20261227-2"></script>
 </body>
 </html>

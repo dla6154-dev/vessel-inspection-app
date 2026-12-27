@@ -1,5 +1,5 @@
 /* ════════════════════════════════════════════════════════════
-   목포 출항 전 점검 등록
+   출항 전 점검 등록 (목포 · 2027년 1월부터 진도)
    - 현장업무 지정표(근무형태별 선박) + 월별 근무편성표(엑셀 업로드)
    - KOMSA 운항정보(Supabase 함수 mokpo-voyages)로 실제 선박·통제 여부 매칭
    - 체크한 항목은 이 컴퓨터에 저장된 이름으로 기록 → 개인·선박 집계 자동 계산
@@ -7,11 +7,15 @@
 (function(){
 'use strict';
 
+/* 센터마다 하나씩 만든다. C = 센터 설정 (맨 아래 createDuty 호출 참고) */
+function createDuty(C){
+var K = C.center+'_';   /* 서버 키 앞부분: mokpo_insp_…, jindo_insp_… */
+var IS_JINDO = C.center==='jindo';
 var FN_URL = SB_URL + '/functions/v1/mokpo-voyages';
 var FAST_SHIPS = ['썬라이즈','뉴엔젤','뉴돌핀','뉴퀸'];   /* 초쾌속선 순환 선박 */
 var DOW = ['일','월','화','수','목','금','토'];
-var LS_ME = 'mokpo_my_name';
-var LS_PLAN = 'mokpo_plan_cache';
+var LS_ME = K+'my_name';
+var LS_PLAN = K+'plan_cache';
 
 var DEFAULT_PLAN_TEXT = [
 '# 운항관리센터 현장업무 지정표 (동절기 · 2026.12.1.)',
@@ -68,7 +72,7 @@ var DEFAULT_PLAN_TEXT = [
 
 /* 개인 집계·엑셀·이름 선택에 쓰는 목포 운항관리센터 직원 순서
    (센터장 → 차석 → 책임 → 선임 → 주임 → 운항관리자 → 통신직 → 부장) */
-var STAFF_ORDER = [
+var STAFF_ORDER = C.staff || [
   '정일영','김한주','정병희','김진환','송의연','박수진','김주인','공석표','장수호','임현우',
   '권혁','정주용','차문태','손다윗','정진일','서종성','정채석','홍성욱',
   '박상현','정제상','진충열','황지연','박종훈','송광원','강인석','김상초'
@@ -84,10 +88,11 @@ function sortByStaffOrder(names, rosterNames){
 
 /* ── 상태 ── */
 var S = {
-  date: startOfDay(new Date()),
+  date: clampDate(startOfDay(new Date())),
   tab: 'reg',
   planText: '',
   plan: [],
+  variant: {},       /* 'YYYYMMDD' → 고른 지정표 이름 (진도 3인 근무) */
   excel: {}, roster: {},        /* 'YYYY_MM' → payload | null */
   voy: {},           /* 'YYYYMMDD' → {items, fetchedAt} | {error} */
   recs: {},          /* 'YYYYMMDD' → {rowId: payload} */
@@ -102,6 +107,8 @@ var S = {
 /* ── 유틸 ── */
 function pad(n){ return (n<10?'0':'')+n; }
 function startOfDay(d){ return new Date(d.getFullYear(), d.getMonth(), d.getDate()); }
+/* 시작일(진도 2027.1.1.) 전 날짜는 보여 주지 않는다 */
+function clampDate(d){ return C.start && d<C.start ? new Date(C.start) : d; }
 function addDays(d,n){ var x=new Date(d); x.setDate(x.getDate()+n); return startOfDay(x); }
 function ymd(d){ return d.getFullYear()+pad(d.getMonth()+1)+pad(d.getDate()); }
 function ymKey(d){ return d.getFullYear()+'_'+pad(d.getMonth()+1); }
@@ -143,6 +150,85 @@ function parsePlan(text){
     g.rows.push({time:fmtTm(f[0]), place:f[1]||'', ship:f[2]||'', days:c.days, next:c.next, cond:f[3]||''});
   });
   return groups;
+}
+
+/* 진도 지정표: [시기 | 인원] 아래에 '근무 | 시간 | 출근지 | 일일 업무', 그 아래 '- 시간 | 장소 | 선명' */
+function parseJindoPlan(text){
+  var out=[], t=null, g=null;
+  String(text||'').split(/\r?\n/).forEach(function(line){
+    var l=line.trim();
+    if(!l || l.charAt(0)==='#') return;
+    var m=l.match(/^\[(.*)\]$/);
+    if(m){
+      var p=m[1].split('|').map(function(x){return x.trim();});
+      var r=(p[0]||'').match(/(\d+)\s*\.\s*(\d+)\s*\.?\s*~\s*(\d+)\s*(?:월\s*말|\.\s*(\d+))/), n=(p[1]||'').match(/(\d+)\s*인/);
+      g=null; t=null;
+      if(!r || !n) return;
+      t={season:p[0], name:p[1], n:+n[1], from:+r[1]*100+ +r[2], to:+r[3]*100+(r[4]?+r[4]:31), groups:[]};
+      out.push(t); return;
+    }
+    if(!t) return;
+    if(l.charAt(0)==='-'){
+      var f=l.slice(1).split('|').map(function(x){return x.trim();});
+      if(g && /^\d{1,2}:?\d{2}$/.test(f[0]||'') && f[2]) g.rows.push({time:fmtTm(f[0]), place:f[1]||'', ship:f[2], days:'all', next:false, cond:''});
+      return;
+    }
+    var q=l.split('|').map(function(x){return x.trim();});
+    g={label:q[0], time:q[1]||'', depart:q[2]||'', duty:q[3]||'', codes:[q[0].replace(/\s/g,'').replace(/^조출/,'')], days:'all', key:q[0].replace(/\s/g,''), rows:[]};
+    t.groups.push(g);
+  });
+  return out.filter(function(x){ return x.groups.length; });
+}
+/* 그날 쓸 수 있는 진도 지정표들 (시기 + 근무 인원). 근무표와 근무 이름이 가장 많이 맞는 것이 앞 */
+function jindoChoices(d){
+  var md=(d.getMonth()+1)*100+d.getDate(), rd=rosterDay(d)||{};
+  var codes=Object.keys(rd).map(function(c){ return c.replace(/^정상.*/,'정상'); });
+  var people=uniq([].concat.apply([],Object.keys(rd).map(function(c){return rd[c];})));
+  var list=S.plan.filter(function(t){ return t.from<=t.to ? (md>=t.from&&md<=t.to) : (md>=t.from||md<=t.to); });
+  if(!list.length) return [];
+  var ns=list.map(function(t){return t.n;}), want=Math.min(Math.max(people.length,Math.min.apply(null,ns)),Math.max.apply(null,ns));
+  var fit=function(t){ return t.groups.filter(function(g){ return codes.indexOf(g.codes[0])>=0; }).length; };
+  return list.filter(function(t){ return t.n===want; }).map(function(t,i){ return {t:t,i:i,f:fit(t)}; })
+    .sort(function(a,b){ return b.f-a.f || a.i-b.i; }).map(function(x){ return x.t; });
+}
+function jindoTemplate(d){
+  var list=jindoChoices(d), v=S.variant[ymd(d)];
+  return list.filter(function(t){ return t.name===v; })[0] || list[0] || null;
+}
+/* 지정표 근무에 사람을 맞춘다. 이름이 같은 근무부터, 남은 사람은 빈 근무 → 정상 순 */
+function jindoGroups(t, d){
+  if(!t) return [];
+  var rd=rosterDay(d)||{};
+  var gs=t.groups.map(function(g){ return Object.assign({},g,{people:[]}); }), rest=[];
+  ['A','B','정상A','정상B'].concat(Object.keys(rd)).filter(function(c,i,a){ return a.indexOf(c)===i && rd[c]; }).forEach(function(c){
+    var base=c.replace(/^정상.*/,'정상'), g=gs.filter(function(x){ return x.codes[0]===base; })[0];
+    if(g && !g.people.length) g.people=rd[c].slice(); else rest.push(rd[c]);
+  });
+  rest.forEach(function(ps){
+    var g=gs.filter(function(x){ return !x.people.length; })[0] || gs.filter(function(x){ return x.codes[0]==='정상'; })[0] || gs[gs.length-1];
+    g.people=uniq(g.people.concat(ps));
+  });
+  return gs;
+}
+/* 그날의 지정표 근무 목록 */
+function planGroups(d){ return IS_JINDO ? jindoGroups(jindoTemplate(d), d) : S.plan; }
+/* 점검 기록 번호. 진도는 지정표를 바꿔도 같은 배의 기록이 이어지도록 근무 이름을 넣지 않는다 */
+function rowId(g, r){ return (IS_JINDO?'':g.key+'_')+r.time.replace(':','')+'_'+baseName(r.ship); }
+async function setVariant(name){
+  var d=S.date, ds=ymd(d), old=S.variant[ds], recs=S.recs[ds]||{};
+  var cur=jindoTemplate(d), next=jindoChoices(d).filter(function(t){ return t.name===name; })[0];
+  if(!next || next===cur) return;
+  var ids={}; next.groups.forEach(function(g){ g.rows.forEach(function(r){ ids[rowId(g,r)]=true; }); });
+  var lost=[]; cur.groups.forEach(function(g){ g.rows.forEach(function(r){ var x=recs[rowId(g,r)]; if(x && !x.deleted && !ids[rowId(g,r)]) lost.push(r.time+' '+r.ship); }); });
+  if(lost.length){ toast('바꾸면 빠지는 배에 점검 체크가 있습니다. 먼저 해제해 주세요: '+lost.join(', ')); return; }
+  S.variant[ds]=name; render();
+  var ok=await cloudUpsert(K+'shift_'+ds, {date:ds, variant:name, by:S.me||'', at:new Date().toISOString()});
+  if(!ok){ S.variant[ds]=old; render(); toast('저장 실패 — 인터넷 연결을 확인해 주세요'); }
+}
+async function loadVariant(ds){
+  if(!IS_JINDO) return;
+  var row=await cloudFetch(K+'shift_'+ds);
+  if(row && row.payload) S.variant[ds]=row.payload.variant;
 }
 
 /* ── 매칭 ── */
@@ -214,12 +300,13 @@ function matchExtra(r, voy){
   return {kind:'exact', ship:v.nm, time:fmtTm(v.tm), route:v.rt, port:v.op, st:v.st==='비운'?'비운항':v.st, rs:v.rs,
           changed:false, blocked:/통제|비운/.test(v.st)};
 }
-/* 목포센터 담당 항로 (Supabase centers.selected_routes) — 못 불러오면 아래 기본값 */
-var MOKPO_ROUTES_DEFAULT=['우수영-상태동리','진도-서거차','진도-제주','진도-죽도','율목-진도','계마-안마','남강-가산','도초-목포','도초-우이',
+/* 센터 담당 항로 (목포: Supabase centers.selected_routes) — 못 불러오면 아래 기본값 */
+var MOKPO_ROUTES_DEFAULT=C.routes || ['우수영-상태동리','진도-서거차','진도-제주','진도-죽도','율목-진도','계마-안마','남강-가산','도초-목포','도초-우이',
   '목포-상태동리','목포-상태서리','목포-외달','목포-율목','목포-홍도','목포-제주','북강-북강','송공-병풍','송공-흑산','송도-병풍',
   '쉬미-가사','웅곡-신도','증도-자은','진리-재원','하의-도초','향화-낙월','향화-송이'];
 async function loadMokpoRoutes(){
   if(S.routes) return S.routes;
+  if(C.routes) return S.routes=C.routes.slice();
   try{
     var res=await fetch(SB_URL+'/rest/v1/centers?select=selected_routes&center_name=eq.'+encodeURIComponent('목포센터'),{headers:sbHeaders()});
     var j=await res.json();
@@ -239,7 +326,7 @@ function showRouteSug(){
   var inp=document.getElementById('mkXRoute'), box=document.getElementById('mkXSug'); if(!inp||!box) return;
   var list=routeMatches(inp.value);
   box.innerHTML=list.length ? list.map(function(r){ return '<button type="button" class="mk-sug-i" data-act="x-pick" data-r="'+esc(r)+'">'+esc(r)+'</button>'; }).join('')
-                            : '<div class="mk-sug-none">일치하는 목포 항로가 없습니다</div>';
+                            : '<div class="mk-sug-none">일치하는 '+C.name+' 항로가 없습니다</div>';
   box.style.display='block';
 }
 function hideRouteSug(){ var box=document.getElementById('mkXSug'); if(box) box.style.display='none'; }
@@ -247,7 +334,7 @@ function voyagesForRoute(text){
   var voy=S.voy[ymd(S.date)], items=(voy&&voy.items)||[];
   var q=String(text||'').replace(/\s/g,''); if(!q) return [];
   var allowed=S.routes||MOKPO_ROUTES_DEFAULT;
-  items=items.filter(function(v){ return allowed.indexOf(v.rt)>=0; });   /* 목포센터 항로만 */
+  items=items.filter(function(v){ return allowed.indexOf(v.rt)>=0; });   /* 담당 항로만 */
   var list=items.filter(function(v){ return v.rt===q; });
   if(!list.length) list=items.filter(function(v){ return String(v.rt||'').replace(/\s/g,'').indexOf(q)>=0; });
   return list.slice().sort(function(a,b){ return toMin(a.tm)-toMin(b.tm) || String(a.rt).localeCompare(String(b.rt),'ko'); });
@@ -273,7 +360,7 @@ async function addExtra(){
   if(ex[k] && !ex[k].deleted){ toast('이미 추가된 선박입니다'); return; }
   var p={date:ds, time:fmtTm(v.tm), ship:v.nm, route:v.rt, op:v.op, place:place, by:S.me, at:new Date().toISOString()};
   var cur=ex[k]; ex[k]=p; S.open['추가']=true; render();
-  var ok=await cloudUpsert('mokpo_extra_'+ds+'_'+k, p);
+  var ok=await cloudUpsert(K+'extra_'+ds+'_'+k, p);
   if(!ok){ ex[k]=cur; render(); toast('추가 실패 — 인터넷 연결을 확인해 주세요'); return; }
   toast('추가됨: '+fmtTm(v.tm)+' '+v.nm);
 }
@@ -284,7 +371,7 @@ async function delExtra(k){
   if(!confirm(cur.time+' '+cur.ship+' 을(를) 추가 목록에서 뺄까요?')) return;
   var next=Object.assign({},cur,{deleted:true, delBy:S.me||'', delAt:new Date().toISOString()});
   ex[k]=next; render();
-  var ok=await cloudUpsert('mokpo_extra_'+ds+'_'+k, next);
+  var ok=await cloudUpsert(K+'extra_'+ds+'_'+k, next);
   if(!ok){ ex[k]=cur; render(); toast('삭제 실패 — 인터넷 연결을 확인해 주세요'); }
 }
 
@@ -305,17 +392,17 @@ async function fetchLike(prefix){
 }
 async function loadPlan(){
   var row=null;
-  try{ row=await cloudFetch('mokpo_plan'); }catch(e){}
+  try{ row=await cloudFetch(K+'plan'); }catch(e){}
   if(row && row.payload && row.payload.text){
     S.planText=row.payload.text;
     try{ localStorage.setItem(LS_PLAN, S.planText); }catch(e){}
   } else {
-    S.planText=localStorage.getItem(LS_PLAN) || DEFAULT_PLAN_TEXT;
+    S.planText=localStorage.getItem(LS_PLAN) || (IS_JINDO ? '' : DEFAULT_PLAN_TEXT);
   }
-  S.plan=parsePlan(S.planText);
+  S.plan=IS_JINDO ? parseJindoPlan(S.planText) : parsePlan(S.planText);
 }
-/* 근무 공유 앱의 목포센터(센터) 근무를 읽는다. 1분 안에는 다시 받지 않는다 */
-var SHARED_SITE='dispatch-mokpo-bonsu', _shared=null;
+/* 근무 공유 앱에서 이 센터의 근무를 읽는다. 1분 안에는 다시 받지 않는다 */
+var SHARED_SITE=C.site, _shared=null;
 async function loadShared(){
   if(_shared && Date.now()-_shared.at<60*1000) return _shared;
   try{
@@ -335,7 +422,7 @@ function sharedRoster(o, d){
     if(w.dispatchSiteId!==SHARED_SITE) return;
     var l=String(w.label||'').replace(/\s/g,''), c=null;
     if(/^조출.+/.test(l)) c=l.slice(2);
-    else if(l==='정상' || /^연장.+/.test(l)) c=l;
+    else if(l==='정상' || /^연장.+/.test(l) || (IS_JINDO && /^(정상|연장)/.test(l))) c=l;
     if(c){ code[w.id]=c; order.push(c); }
   });
   var pre=d.getFullYear()+'-'+pad(d.getMonth()+1)+'-', days={}, names=[], used={};
@@ -357,8 +444,8 @@ function sharedRoster(o, d){
 /* 공유 앱 근무가 우선. 공유 앱에 근무가 하나도 없는 날만 올린 엑셀로 채운다 */
 async function loadRoster(d){
   var k=ymKey(d), shared=sharedRoster(await loadShared(), d);
-  if(!S.excel.hasOwnProperty(k)){
-    try{ var row=await cloudFetch('mokpo_roster_'+k); S.excel[k]=(row && row.payload) ? cleanRoster(row.payload) : null; }catch(e){}
+  if(!IS_JINDO && !S.excel.hasOwnProperty(k)){
+    try{ var row=await cloudFetch(K+'roster_'+k); S.excel[k]=(row && row.payload) ? cleanRoster(row.payload) : null; }catch(e){}
   }
   var ex=S.excel[k]||null, r=ex;
   if(shared){
@@ -388,15 +475,15 @@ async function loadVoyages(ds, force){
   return S.voy[ds];
 }
 async function loadDayRecs(ds){
-  var rows=await fetchLike('mokpo_insp_'+ds+'_');
+  var rows=await fetchLike(K+'insp_'+ds+'_');
   var m={};
-  rows.forEach(function(r){ m[r.key.slice(('mokpo_insp_'+ds+'_').length)]=r.payload; });
+  rows.forEach(function(r){ m[r.key.slice((K+'insp_'+ds+'_').length)]=r.payload; });
   S.recs[ds]=m;
   return m;
 }
 /* 지정표 외에 그날 추가한 선박 (한 행 = 한 키) */
 async function loadExtras(ds){
-  var pre='mokpo_extra_'+ds+'_';
+  var pre=K+'extra_'+ds+'_';
   var rows=await fetchLike(pre);
   var m={};
   rows.forEach(function(r){ if(r.key.indexOf(pre)===0) m[r.key.slice(pre.length)]=r.payload; });
@@ -405,7 +492,7 @@ async function loadExtras(ds){
 }
 async function loadMonthRecs(d){
   var mk=d.getFullYear()+pad(d.getMonth()+1);
-  var rows=await fetchLike('mokpo_insp_'+mk);
+  var rows=await fetchLike(K+'insp_'+mk);
   var m={};
   rows.forEach(function(r){ m[r.key]=r.payload; });
   S.month[mk]=m;
@@ -418,6 +505,7 @@ function rosterDay(d){
   return (r && r.days && r.days[String(d.getDate())]) || null;
 }
 function peopleFor(g, rd){
+  if(g.people) return g.people;   /* 진도는 지정표를 고를 때 이미 맞춰 둠 */
   if(!rd) return [];
   var out=[];
   g.codes.forEach(function(c){ (rd[c]||[]).forEach(function(n){ if(out.indexOf(n)<0) out.push(n); }); });
@@ -495,14 +583,14 @@ function parseRosterWorkbook(wb, fileName){
 }
 
 /* ── 렌더 공통 ── */
-function root(){ return document.getElementById('page-mokpo'); }
+function root(){ return document.getElementById(C.page); }
 function render(){
   var el=root(); if(!el) return;
   var d=S.date;
   var html='<div class="shell mk">'+
     '<div class="page-header">'+
       '<div><div class="page-title">여객선 출항 전 점검 등록</div>'+
-      '<div class="page-meta">목포 운항관리센터 · 현장업무 지정표 기준</div></div>'+
+      '<div class="page-meta">'+C.name+' 운항관리센터 · 현장업무 지정표 기준</div></div>'+
       '<div class="mk-me">'+(S.me?'이 컴퓨터: <b>'+esc(S.me)+'</b>':'<span class="mk-warn">이 컴퓨터 이름 미등록</span>')+
       ' <button class="btn btn-surface mk-sm" data-act="name">'+(S.me?'변경':'등록')+'</button></div>'+
     '</div>'+
@@ -538,14 +626,19 @@ function regBody(){
   var isPrevShift=function(g){ return g.rows.length>0 && g.rows.every(function(r){ return r.next; }); };
   S.rowIndex={};
   var info=[];
-  if(!S.roster[ymKey(d)]) info.push('<span class="mk-warn">'+(d.getMonth()+1)+'월 근무표가 없습니다 — 설정에서 근무편성표 엑셀을 올려 주세요.</span>');
+  if(!S.roster[ymKey(d)]) info.push('<span class="mk-warn">'+(d.getMonth()+1)+'월 근무표가 없습니다 — '+(IS_JINDO?'근무표 작성에서 저장하면 나옵니다.':'설정에서 근무편성표 엑셀을 올려 주세요.')+'</span>');
   if(voy && voy.error) info.push('<span class="mk-warn">운항정보를 불러오지 못했습니다 ('+esc(voy.error)+') — 지정표 선명으로 표시합니다.</span>');
   else if(voy && voy.fetchedAt){ var fa=new Date(voy.fetchedAt); info.push('운항정보 '+pad(fa.getHours())+':'+pad(fa.getMinutes())+' 기준'); }
   var pg=dayProgress(dayRows(d));
   var html='<div class="mk-info">'+info.join(' · ')+' <button class="btn btn-surface mk-sm" data-act="refresh">↻ 새로고침</button>'+
     ' <span class="mk-prog'+(pg.complete?' full':'')+'">전체 '+pg.done+' / '+pg.total+'</span>'+
     ' <button class="btn btn-surface mk-sm" data-act="print">🖨 보고서 출력</button></div>';
-  var groups=S.plan.filter(function(g){ return groupVisible(g,d,isPrevShift(g)?rdPrev:rd); });
+  var choices=IS_JINDO ? jindoChoices(d) : [], tpl=IS_JINDO ? jindoTemplate(d) : null;
+  if(tpl) html+='<div class="mk-info">지정표 '+esc(tpl.season)+' · '+(choices.length>1
+    ? choices.slice().sort(function(a,b){ return S.plan.indexOf(a)-S.plan.indexOf(b); }).map(function(t){ return '<button class="month-tab'+(t===tpl?' active':'')+'" data-act="variant" data-v="'+esc(t.name)+'">'+esc(t.name)+'</button>'; }).join('')+
+      '<span class="mk-dim">가사페리 쉬미 07:00편을 점검하는 날은 (쉬미)를 고르세요</span>'
+    : '<b>'+esc(tpl.name)+'</b>')+'</div>';
+  var groups=planGroups(d).filter(function(g){ return groupVisible(g,d,isPrevShift(g)?rdPrev:rd); });
   groups=groups.filter(isPrevShift).concat(groups.filter(function(g){ return !isPrevShift(g); }));
   if(!groups.length) return html+'<div class="mk-empty">지정표가 비어 있습니다.</div>';
   groups.forEach(function(g){
@@ -555,7 +648,7 @@ function regBody(){
     var rows=g.rows.filter(function(r){ return dayOk(r.days,d); });
     var done=0, total=0;
     var rowsHtml=rows.map(function(r){
-      var id=g.key+'_'+r.time.replace(':','')+'_'+baseName(r.ship);
+      var id=rowId(g,r);
       var m=matchRow(r, voy);
       S.rowIndex[id]={g:g,r:r,m:m};
       var rec=recs[id]; var checked=rec && !rec.deleted;
@@ -568,10 +661,11 @@ function regBody(){
       '<div class="mk-card-hd" data-act="toggle" data-g="'+esc(g.key)+'">'+
         '<span class="mk-caret">'+(isOpen?'▾':'▸')+'</span>'+
         '<span class="mk-gl">'+esc(g.label)+'</span>'+
-        '<span class="mk-gt">'+esc(g.time)+(prevShift?'<br><span class="mk-dim">'+(addDays(d,-1).getMonth()+1)+'/'+addDays(d,-1).getDate()+' 근무</span>':'')+'</span>'+
+        '<span class="mk-gt">'+esc(g.time)+(g.depart?'<br><span class="mk-dim">'+esc(g.depart)+' 출근</span>':'')+(prevShift?'<br><span class="mk-dim">'+(addDays(d,-1).getMonth()+1)+'/'+addDays(d,-1).getDate()+' 근무</span>':'')+'</span>'+
         '<span class="mk-people">'+(people.length?people.map(function(p){return '<span class="mk-p'+(p===S.me?' me':'')+'">'+esc(p)+'</span>';}).join(''):'<span class="mk-dim">근무자 없음</span>')+'</span>'+
         '<span class="mk-prog'+(total&&done>=total?' full':'')+'">'+done+' / '+total+'</span>'+
       '</div>'+
+      (isOpen && g.duty?'<div class="mk-duty">일일 업무: '+esc(g.duty)+'</div>':'')+
       (isOpen?'<div class="mk-tw"><table class="mk-tbl"><colgroup><col class="c-tm"><col class="c-pl"><col><col class="c-rt"><col class="c-st"><col class="c-ck"><col class="c-rp"><col class="c-nt"></colgroup>'+
         '<thead><tr><th>시간</th><th>장소</th><th>선박</th><th>항로</th><th>운항</th><th>점검</th><th>보고서</th><th>비고</th></tr></thead><tbody>'+rowsHtml+'</tbody></table></div>':'')+
     '</div>';
@@ -603,7 +697,7 @@ function extraCard(d, recs, voy){
       (rows.length?'<div class="mk-tw"><table class="mk-tbl"><colgroup><col class="c-tm"><col class="c-pl"><col><col class="c-rt"><col class="c-st"><col class="c-ck"><col class="c-rp"><col class="c-nt"></colgroup>'+
         '<thead><tr><th>시간</th><th>장소</th><th>선박</th><th>항로</th><th>운항</th><th>점검</th><th>보고서</th><th>비고</th></tr></thead><tbody>'+rowsHtml+'</tbody></table></div>':'')+
       '<div class="mk-add">'+
-        '<span class="mk-xwrap"><input id="mkXRoute" placeholder="항로 입력 (예: 홍도)" autocomplete="off">'+
+        '<span class="mk-xwrap"><input id="mkXRoute" placeholder="항로 입력 (예: '+C.routeEx+')" autocomplete="off">'+
         '<div id="mkXSug" class="mk-sug"></div></span>'+
         '<select id="mkXVoy"><option value="">항로를 먼저 입력하세요</option></select>'+
         '<input id="mkXPlace" placeholder="장소 (직접 입력)" maxlength="30" autocomplete="off">'+
@@ -663,7 +757,7 @@ async function saveNote(id, el){
   var next = cur ? Object.assign({},cur) : Object.assign(baseRec(ds,info),{deleted:true});
   next.note=text; next.noteBy=S.me; next.noteAt=new Date().toISOString();
   recs[id]=next;
-  var ok=await cloudUpsert('mokpo_insp_'+ds+'_'+id, next);
+  var ok=await cloudUpsert(K+'insp_'+ds+'_'+id, next);
   if(!ok){ recs[id]=cur; el.value=cur&&cur.note||''; toast('비고 저장 실패 — 인터넷 연결을 확인해 주세요'); return; }
   el.title=S.me+' 작성';
   toast('비고 저장됨');
@@ -684,7 +778,7 @@ async function toggleCheck(id, el){
     if(cur && cur.note){ next.note=cur.note; next.noteBy=cur.noteBy; next.noteAt=cur.noteAt; }
   }
   recs[id]=next; render();
-  var ok=await cloudUpsert('mokpo_insp_'+ds+'_'+id, next);
+  var ok=await cloudUpsert(K+'insp_'+ds+'_'+id, next);
   if(!ok){ recs[id]=cur; render(); toast('저장 실패 — 인터넷 연결을 확인해 주세요'); return; }
   maybeAutoPrint();
 }
@@ -693,7 +787,7 @@ async function toggleReport(id){
   if(!cur || cur.deleted) return;
   var next=Object.assign({},cur,{report:cur.report===0?1:0, at:new Date().toISOString(), changedBy:S.me||cur.by});
   recs[id]=next; render();
-  var ok=await cloudUpsert('mokpo_insp_'+ds+'_'+id, next);
+  var ok=await cloudUpsert(K+'insp_'+ds+'_'+id, next);
   if(!ok){ recs[id]=cur; render(); toast('저장 실패 — 인터넷 연결을 확인해 주세요'); }
 }
 
@@ -705,11 +799,11 @@ function dayRows(d){
   var ds=ymd(d), recs=S.recs[ds]||{}, voy=S.voy[ds], rd=rosterDay(d), rdPrev=rosterDay(addDays(d,-1));
   var isPrevShift=function(g){ return g.rows.length>0 && g.rows.every(function(r){ return r.next; }); };
   var out=[], seq=0;
-  S.plan.forEach(function(g){
+  planGroups(d).forEach(function(g){
     var prev=isPrevShift(g);
     if(!groupVisible(g,d,prev?rdPrev:rd)) return;
     g.rows.filter(function(r){ return dayOk(r.days,d); }).forEach(function(r){
-      var id=g.key+'_'+r.time.replace(':','')+'_'+baseName(r.ship);
+      var id=rowId(g,r);
       var rec=recs[id];
       out.push({id:id,g:g,r:r,m:matchRow(r,voy),rec:rec,checked:!!(rec&&!rec.deleted),prev:prev,seq:seq++});
     });
@@ -776,7 +870,7 @@ function reportHtml(d){
     '<table><colgroup><col style="width:9%"><col style="width:16%"><col style="width:33%"><col style="width:21%"><col style="width:21%"></colgroup>'+
     '<thead><tr><th rowspan="2">연번</th><th rowspan="2">시간</th><th rowspan="2">선박</th><th colspan="2">출항 전 점검 서류</th></tr>'+
     '<tr><th>O</th><th>X</th></tr></thead><tbody>'+trs.join('')+'</tbody></table>'+
-    '<div class="ft">목포운항관리센터</div></body></html>';
+    '<div class="ft">'+C.name+'운항관리센터</div></body></html>';
 }
 function printReport(d){
   var old=document.getElementById('mkPrintFrame'); if(old) old.remove();
@@ -791,7 +885,7 @@ function maybeAutoPrint(){
   var d=S.date, ds=ymd(d);
   if(ds < ymd(addDays(startOfDay(new Date()),-1))) return;   /* 지난 날짜를 고칠 때는 자동 출력 안 함 */
   if(!dayProgress(dayRows(d)).complete) return;
-  var k='mokpo_printed_'+ds;
+  var k=K+'printed_'+ds;
   try{ if(localStorage.getItem(k)) return; localStorage.setItem(k,new Date().toISOString()); }catch(e){}
   toast('오늘 점검이 모두 끝났습니다 — 보고서를 출력합니다');
   printReport(d);
@@ -873,7 +967,7 @@ function exportPerson(){
   var last=['계'], ty=0, tn=0;
   tot.forEach(function(t){ last.push(t.y,t.n); ty+=t.y; tn+=t.n; });
   last.push(ty,tn,ty+tn); aoa.push(last);
-  writeXlsx(aoa, d.getFullYear()+'년 '+mo+'월(개인)', d.getFullYear()+'년_'+mo+'월_출항전점검_개인집계_목포.xlsx');
+  writeXlsx(aoa, d.getFullYear()+'년 '+mo+'월(개인)', d.getFullYear()+'년_'+mo+'월_출항전점검_개인집계_'+C.name+'.xlsx');
 }
 function exportShip(){
   var s=monthStats(), d=S.date, mo=d.getMonth()+1;
@@ -885,7 +979,7 @@ function exportShip(){
     row.push(t); aoa.push(row);
   });
   var last=['합계'], g=0; for(var j=1;j<=s.nDays;j++){ last.push(colTot[j]); g+=colTot[j]; } last.push(g); aoa.push(last);
-  writeXlsx(aoa, d.getFullYear()+'년 '+mo+'월(선박)', d.getFullYear()+'년_'+mo+'월_출항전점검_선박집계_목포.xlsx');
+  writeXlsx(aoa, d.getFullYear()+'년 '+mo+'월(선박)', d.getFullYear()+'년_'+mo+'월_출항전점검_선박집계_'+C.name+'.xlsx');
 }
 function writeXlsx(aoa, sheetName, fileName){
   var wb=XLSX.utils.book_new();
@@ -900,11 +994,12 @@ function setBody(){
   h+='<div class="mk-set-sec"><div class="section-title">근무편성표 ('+d.getFullYear()+'년 '+(d.getMonth()+1)+'월)</div>';
   if(r){
     var up=new Date(r.shared?r.updatedAt:r.uploadedAt);
-    h+='<div class="mk-info">'+(r.shared?'근무 공유 앱의 목포센터 근무 '+r.sharedDays+'일':'올린 엑셀 · '+esc(r.fileName))+' · '+Object.keys(r.days).length+'일 · '+r.names.length+'명 · '+
+    h+='<div class="mk-info">'+(r.shared?'근무 공유 앱의 '+C.name+'센터 근무 '+r.sharedDays+'일':'올린 엑셀 · '+esc(r.fileName))+' · '+Object.keys(r.days).length+'일 · '+r.names.length+'명 · '+
        up.getFullYear()+'.'+(up.getMonth()+1)+'.'+up.getDate()+' '+pad(up.getHours())+':'+pad(up.getMinutes())+(r.shared?' 변경':' 업로드')+'</div>';
     h+='<div class="mk-dim" style="margin-bottom:8px">인식한 근무 칸: '+esc(r.codes.join(', '))+'</div>';
   } else h+='<div class="mk-info mk-warn">이 달 근무표가 없습니다.</div>';
-  h+='<label class="btn btn-dl mk-sm" style="cursor:pointer">⬆ 근무편성표 엑셀 올리기<input type="file" accept=".xlsx,.xls,.xlsm" data-act="roster" style="display:none"></label>'+
+  if(IS_JINDO) h+='<div class="mk-dim"><b>근무표 작성</b>에서 저장한 근무가 근무 공유 앱(진도센터)을 거쳐 그대로 나옵니다. 여기서 따로 올릴 것은 없습니다.</div></div>';
+  else h+='<label class="btn btn-dl mk-sm" style="cursor:pointer">⬆ 근무편성표 엑셀 올리기<input type="file" accept=".xlsx,.xls,.xlsm" data-act="roster" style="display:none"></label>'+
      '<div class="mk-dim" style="margin-top:6px">"운항관리센터 근무 편성표(센터)" 엑셀을 그대로 올리면 됩니다. 연·월은 파일 안 날짜로 정해지며, 같은 달은 덮어씁니다.<br>화면에는 <b>근무 공유 앱의 목포센터 근무</b>가 먼저 나옵니다. 올린 엑셀은 공유 앱에 근무가 없는 날에만 쓰입니다.</div></div>';
   h+='<div class="mk-set-sec"><div class="section-title">현장업무 지정표</div>'+
      '<div class="mk-ai-help"><b>지정표가 바뀌었을 때 (AI로 고치기)</b>'+
@@ -915,7 +1010,7 @@ function setBody(){
      '<button class="btn btn-surface mk-sm" data-act="plan-prompt">📋 AI용 프롬프트 복사</button></div>'+
      '<textarea id="mkPlanText" class="mk-plan" spellcheck="false">'+esc(S.planText)+'</textarea>'+
      '<div style="display:flex;gap:8px;margin-top:8px"><button class="btn btn-save mk-sm" data-act="plan-save">저장</button>'+
-     '<button class="btn btn-surface mk-sm" data-act="plan-reset">12월 1일자 기본값으로</button></div>'+
+     (IS_JINDO?'':'<button class="btn btn-surface mk-sm" data-act="plan-reset">12월 1일자 기본값으로</button>')+'</div>'+
      '<div class="mk-dim" style="margin-top:6px">저장하면 모든 컴퓨터에 같은 지정표가 적용됩니다.</div></div>';
   h+='</div>';
   return h;
@@ -927,7 +1022,7 @@ async function uploadRoster(file){
     var p=parseRosterWorkbook(wb, file.name);
     var k=p.year+'_'+pad(p.month);
     if(!confirm(p.year+'년 '+p.month+'월 근무표 ('+Object.keys(p.days).length+'일, '+p.names.length+'명)를 저장할까요?')) return;
-    var ok=await cloudUpsert('mokpo_roster_'+k, p);
+    var ok=await cloudUpsert(K+'roster_'+k, p);
     if(!ok) throw new Error('서버 저장 실패');
     S.excel[k]=p;
     var now=await loadRoster(new Date(p.year,p.month-1,1));
@@ -938,6 +1033,26 @@ async function uploadRoster(file){
 }
 /* 새 지정표 그림을 AI에 넣어 지정표 글로 바꾸게 하는 프롬프트 (현재 저장된 지정표 포함) */
 function planPrompt(){
+  if(IS_JINDO) return [
+'첨부한 그림은 새 "진도운항관리센터 현장업무 지정표"입니다.',
+'아래 [현재 지정표 글]을 이 그림 내용에 맞게 고쳐서, 고친 전체 글만 코드 블록 하나로 주세요. 설명은 그 뒤에 "바뀐 점"으로 짧게 적어 주세요.',
+'',
+'[작성 규칙]',
+'1. 형식은 반드시 그대로 지킵니다.',
+'   - 묶음 시작: [시기 | 인원]  예: [12. 1.~2월 말 | 3인 (쉬미)]',
+'   - 그 아래 근무 줄: 근무 | 시간 | 출근지 | 일일 업무',
+'   - 근무 줄 아래 한 줄에 배 하나: - 출항시간 | 장소 | 선명',
+'   - 칸 구분은 " | ", 시각은 07:00처럼 두 자리:두 자리',
+'2. 근무 이름은 조출A, 조출B, 정상, 연장만 씁니다. 일일 업무가 없으면 칸을 비워 둡니다.',
+'3. 시기와 인원(2인, 3인, 3인 (쉬미))마다 묶음을 하나씩 만듭니다. 그림에 없는 시기의 묶음은 [현재 지정표 글] 그대로 둡니다.',
+'4. 배가 아닌 줄(통신업무 등)은 넣지 않습니다.',
+'5. 선명과 장소는 [현재 지정표 글]에 있는 이름과 같게 씁니다. 새로 생긴 배만 그림에 적힌 대로 씁니다.',
+'6. 맨 위 # 줄은 시행일만 그림에 맞게 바꾸고 나머지는 그대로 둡니다.',
+'7. 그림에서 글자가 흐려 확실하지 않은 것은 추측하지 말고 "바뀐 점"에 "확인 필요"로 적습니다.',
+'',
+'[현재 지정표 글]',
+S.planText
+  ].join('\n');
   return [
 '첨부한 그림은 새 "운항관리센터 현장업무 지정표"입니다.',
 '아래 [현재 지정표 글]을 이 그림 내용에 맞게 고쳐서, 고친 전체 글만 코드 블록 하나로 주세요. 설명은 그 뒤에 "바뀐 점"으로 짧게 적어 주세요.',
@@ -975,13 +1090,13 @@ async function copyPlanPrompt(){
   else window.prompt('아래 글을 모두 복사하세요 (Ctrl+C)', text);
 }
 async function savePlan(text){
-  var groups=parsePlan(text);
+  var groups=IS_JINDO ? parseJindoPlan(text) : parsePlan(text);
   if(!groups.length){ toast('지정표에서 근무형태를 찾지 못했습니다'); return; }
-  var ok=await cloudUpsert('mokpo_plan',{text:text, updatedAt:new Date().toISOString(), by:S.me});
+  var ok=await cloudUpsert(K+'plan',{text:text, updatedAt:new Date().toISOString(), by:S.me});
   if(!ok){ toast('저장 실패'); return; }
   S.planText=text; S.plan=groups;
   try{ localStorage.setItem(LS_PLAN,text); }catch(e){}
-  toast('지정표 저장 완료 ('+groups.length+'개 근무형태)');
+  toast('지정표 저장 완료 ('+groups.length+'개 '+(IS_JINDO?'묶음':'근무형태')+')');
   render();
 }
 
@@ -1020,7 +1135,7 @@ async function refresh(force){
     await loadRoster(d);
     if(S.tab==='reg'){
       var ds=ymd(d);
-      await Promise.all([loadRoster(addDays(d,-1)), loadVoyages(ds,force), loadDayRecs(ds), loadExtras(ds), loadMokpoRoutes()]);
+      await Promise.all([loadRoster(addDays(d,-1)), loadVoyages(ds,force), loadDayRecs(ds), loadExtras(ds), loadMokpoRoutes(), loadVariant(ds)]);
     } else if(S.tab==='person'||S.tab==='ship'){
       await loadMonthRecs(d);
     }
@@ -1036,10 +1151,11 @@ function onClick(e){
   if(a==='tab'){ S.tab=t.getAttribute('data-tab'); refresh(); }
   else if(a==='prev'||a==='next'){
     var dir=a==='prev'?-1:1;
-    S.date = S.tab==='reg' ? addDays(S.date,dir) : new Date(S.date.getFullYear(), S.date.getMonth()+dir, 1);
+    S.date = clampDate(S.tab==='reg' ? addDays(S.date,dir) : new Date(S.date.getFullYear(), S.date.getMonth()+dir, 1));
     refresh();
   }
-  else if(a==='today'){ S.date=startOfDay(new Date()); refresh(); }
+  else if(a==='today'){ S.date=clampDate(startOfDay(new Date())); refresh(); }
+  else if(a==='variant'){ setVariant(t.getAttribute('data-v')); }
   else if(a==='refresh'){ refresh(true); }
   else if(a==='toggle'){ var k=t.getAttribute('data-g'); var cur=S.open.hasOwnProperty(k)?S.open[k]:!!t.closest('.mine'); S.open[k]=!cur; render(); }
   else if(a==='report'){ toggleReport(t.getAttribute('data-id')); }
@@ -1063,9 +1179,11 @@ function onChange(e){
 }
 
 var _bound=false, _timer=null;
-window.MOKPO = {
+return {
   show: function(){
     var el=root(); if(!el) return;
+    /* 두 센터 화면이 같은 요소 id를 쓰므로 다른 쪽은 비운다 */
+    ['page-mokpo','page-duty'].forEach(function(p){ var o=document.getElementById(p); if(o && o!==el) o.innerHTML=''; });
     if(!_bound){
       el.addEventListener('click',onClick); el.addEventListener('change',onChange);
       el.addEventListener('input',function(e){ if(e.target.id==='mkXRoute'){ showRouteSug(); fillVoySelect(); } });
@@ -1084,18 +1202,36 @@ window.MOKPO = {
       var ae=document.activeElement;
       var typing=(ae && el.contains(ae) && (ae.tagName==='SELECT' || (ae.tagName==='INPUT' && ae.type==='text'))) ||
                  !!((document.getElementById('mkXRoute')||{}).value);   /* 추가 입력 중이면 보류 */
-      if(CENTER==='mokpo' && el.classList.contains('active') && S.tab==='reg' && !document.hidden && !typing) refresh();
+      if(CENTER===C.center && el.classList.contains('active') && S.tab==='reg' && !document.hidden && !typing) refresh();
     }, 3*60*1000);
   },
-  _parsePlan: parsePlan, _matchRow: matchRow, _reportHtml: reportHtml, _parseRoster: parseRosterWorkbook, _state: S
+  _parsePlan: parsePlan, _matchRow: matchRow, _reportHtml: reportHtml, _parseRoster: parseRosterWorkbook, _parseJindo: parseJindoPlan, _groups: planGroups, _state: S
 };
+}
 
-/* 목포 선택 시 상단 버튼 숨기고 등록 화면으로 */
+window.MOKPO = createDuty({center:'mokpo', name:'목포', page:'page-mokpo', site:'dispatch-mokpo-bonsu', routeEx:'홍도'});
+/* 진도는 2027년 1월 1일부터. 근무는 공유 앱의 진도센터, 지정표는 서버의 jindo_plan */
+window.JINDO_DUTY = createDuty({center:'jindo', name:'진도', page:'page-duty', site:'auto-dispatch-jindo', routeEx:'제주',
+  start:new Date(2027,0,1), staff:['김보람','김주인','임현우','정진일'],
+  routes:['우수영-상태동리','진도-서거차','진도-제주','진도-죽도','율목-진도','쉬미-가사']});
+
+/* 센터에 맞게 메뉴를 바꾸고 화면을 다시 연다.
+   진도: '출항 전 점검 횟수(1월)' 메뉴를 보이고, 2027년 2월 1일부터는 예전 점검 횟수 메뉴를 숨긴다 */
 window.applyMokpoMode = function(){
-  var isM = CENTER==='mokpo';
-  var ta=document.querySelector('.topbar-actions'); if(ta) ta.style.display = isM ? 'none' : '';
-  var nav=document.getElementById('nav-inspection');
-  if(nav && nav.classList.contains('active')) showPage('inspection');
+  var isJ = CENTER==='jindo', oldOff = isJ && new Date()>=new Date(2027,1,1);
+  var nav=document.getElementById('nav-inspection'), duty=document.getElementById('nav-duty');
+  nav.style.display = oldOff ? 'none' : '';
+  duty.style.display = isJ ? '' : 'none';
+  document.getElementById('navDutyLabel').textContent = oldOff ? '출항 전 점검 횟수' : '출항 전 점검 횟수(1월)';
+  if(oldOff && nav.classList.contains('active')) showPage('duty');
+  else if(!isJ && duty.classList.contains('active')) showPage('inspection');
+  else if(nav.classList.contains('active')) showPage('inspection');
+  else updateTopActions();
+};
+/* 상단 버튼(전체 저장 등)은 지정표 기반 화면에서는 쓰지 않는다 */
+window.updateTopActions = function(){
+  var ta=document.querySelector('.topbar-actions'), duty=document.getElementById('nav-duty');
+  if(ta) ta.style.display = (CENTER==='mokpo' || duty.classList.contains('active')) ? 'none' : '';
 };
 
 /* 스타일 */
@@ -1178,6 +1314,7 @@ css.textContent=[
 '.mk-set-sec{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius-lg);padding:16px;margin-bottom:12px}',
 '.mk-ai-help{margin:0 0 10px;padding:12px 14px;background:#f3f7fc;border:1px solid var(--border);border-radius:var(--radius);font-size:13px;line-height:1.7}',
 '.mk-ai-help ol{margin:6px 0 10px;padding-left:20px}',
+'.mk-duty{padding:0 16px 10px 40px;font-size:12px;color:var(--text2)}',
 '.mk-plan{width:100%;min-height:420px;font-family:var(--mono);font-size:12px;line-height:1.6;padding:10px;border:1px solid var(--border);border-radius:var(--radius)}',
 '.mk-ov{position:fixed;inset:0;background:rgba(0,0,0,.35);z-index:500;display:flex;align-items:center;justify-content:center}',
 '.mk-dlg{background:var(--surface);border-radius:var(--radius-lg);padding:20px;width:min(440px,92vw)}',
