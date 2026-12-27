@@ -88,7 +88,7 @@ var S = {
   tab: 'reg',
   planText: '',
   plan: [],
-  roster: {},        /* 'YYYY_MM' → payload | null */
+  excel: {}, roster: {},        /* 'YYYY_MM' → payload | null */
   voy: {},           /* 'YYYYMMDD' → {items, fetchedAt} | {error} */
   recs: {},          /* 'YYYYMMDD' → {rowId: payload} */
   extra: {},         /* 'YYYYMMDD' → {extraKey: payload} (추가 선박) */
@@ -314,13 +314,66 @@ async function loadPlan(){
   }
   S.plan=parsePlan(S.planText);
 }
+/* 근무 공유 앱의 목포센터(센터) 근무를 읽는다. 1분 안에는 다시 받지 않는다 */
+var SHARED_SITE='dispatch-mokpo-bonsu', _shared=null;
+async function loadShared(){
+  if(_shared && Date.now()-_shared.at<60*1000) return _shared;
+  try{
+    var res=await fetch(SB_URL+'/rest/v1/work_widget_states?workspace_id=eq.default&state_type=in.(core,users)&select=state_type,data,updated_at',{headers:sbHeaders()});
+    if(!res.ok) throw new Error('HTTP '+res.status);
+    var o={at:Date.now()};
+    (await res.json()).forEach(function(r){ o[r.state_type]=r.data; if(r.state_type==='users') o.updatedAt=r.updated_at; });
+    if(o.core && o.users) _shared=o;
+  }catch(e){ console.warn('공유 앱 근무 조회 실패', e); }
+  return _shared;   /* 실패하면 직전에 받은 것을 쓴다 */
+}
+/* 공유 앱 근무 → {days:{'1':{A:[이름]}}}. 휴무·연가·출장·공가는 현장 근무가 아니므로 뺀다 */
+function sharedRoster(o, d){
+  if(!o) return null;
+  var code={}, order=[];
+  (o.core.workTypes||[]).forEach(function(w){
+    if(w.dispatchSiteId!==SHARED_SITE) return;
+    var l=String(w.label||'').replace(/\s/g,''), c=null;
+    if(/^조출.+/.test(l)) c=l.slice(2);
+    else if(l==='정상' || /^연장.+/.test(l)) c=l;
+    if(c){ code[w.id]=c; order.push(c); }
+  });
+  var pre=d.getFullYear()+'-'+pad(d.getMonth()+1)+'-', days={}, names=[], used={};
+  var prof=o.users.userProfiles||{}, sch=o.users.userSchedules||{};
+  Object.keys(sch).forEach(function(k){
+    var n=String((prof[k]&&prof[k].name)||k.split('::')[1]||'').trim();
+    if(!isPersonName(n)) return;
+    Object.keys(sch[k]||{}).forEach(function(ds){
+      var c=ds.indexOf(pre)===0 && code[sch[k][ds]];
+      if(!c) return;
+      var day=String(+ds.slice(8)), rec=days[day]=days[day]||{};
+      rec[c]=rec[c]||[]; if(rec[c].indexOf(n)<0) rec[c].push(n);
+      used[c]=true; if(names.indexOf(n)<0) names.push(n);
+    });
+  });
+  if(!names.length) return null;
+  return {days:days, names:names, codes:uniq(order).filter(function(c){return used[c];}), updatedAt:o.updatedAt};
+}
+/* 공유 앱 근무가 우선. 공유 앱에 근무가 하나도 없는 날만 올린 엑셀로 채운다 */
 async function loadRoster(d){
-  var k=ymKey(d);
-  if(S.roster.hasOwnProperty(k)) return S.roster[k];
-  var row=null;
-  try{ row=await cloudFetch('mokpo_roster_'+k); }catch(e){}
-  S.roster[k]=(row && row.payload) ? cleanRoster(row.payload) : null;
-  return S.roster[k];
+  var k=ymKey(d), shared=sharedRoster(await loadShared(), d);
+  if(!S.excel.hasOwnProperty(k)){
+    try{ var row=await cloudFetch('mokpo_roster_'+k); S.excel[k]=(row && row.payload) ? cleanRoster(row.payload) : null; }catch(e){}
+  }
+  var ex=S.excel[k]||null, r=ex;
+  if(shared){
+    r=Object.assign({year:d.getFullYear(), month:d.getMonth()+1, shared:true, sharedDays:Object.keys(shared.days).length}, shared);
+    if(ex) Object.keys(ex.days||{}).forEach(function(x){
+      if(r.days[x]) return;
+      r.days[x]=ex.days[x];
+      Object.keys(ex.days[x]).forEach(function(c){
+        if(r.codes.indexOf(c)<0) r.codes.push(c);
+        ex.days[x][c].forEach(function(n){ if(r.names.indexOf(n)<0) r.names.push(n); });
+      });
+    });
+  }
+  S.roster[k]=r;
+  return r;
 }
 async function loadVoyages(ds, force){
   if(!force && S.voy[ds] && !S.voy[ds].error && (Date.now()-S.voy[ds].loadedAt)<5*60*1000) return S.voy[ds];
@@ -846,13 +899,13 @@ function setBody(){
   var h='<div class="mk-set">';
   h+='<div class="mk-set-sec"><div class="section-title">근무편성표 ('+d.getFullYear()+'년 '+(d.getMonth()+1)+'월)</div>';
   if(r){
-    var up=new Date(r.uploadedAt);
-    h+='<div class="mk-info">등록됨 · '+esc(r.fileName)+' · '+Object.keys(r.days).length+'일 · '+r.names.length+'명 · '+
-       up.getFullYear()+'.'+(up.getMonth()+1)+'.'+up.getDate()+' '+pad(up.getHours())+':'+pad(up.getMinutes())+' 업로드</div>';
+    var up=new Date(r.shared?r.updatedAt:r.uploadedAt);
+    h+='<div class="mk-info">'+(r.shared?'근무 공유 앱의 목포센터 근무 '+r.sharedDays+'일':'올린 엑셀 · '+esc(r.fileName))+' · '+Object.keys(r.days).length+'일 · '+r.names.length+'명 · '+
+       up.getFullYear()+'.'+(up.getMonth()+1)+'.'+up.getDate()+' '+pad(up.getHours())+':'+pad(up.getMinutes())+(r.shared?' 변경':' 업로드')+'</div>';
     h+='<div class="mk-dim" style="margin-bottom:8px">인식한 근무 칸: '+esc(r.codes.join(', '))+'</div>';
   } else h+='<div class="mk-info mk-warn">이 달 근무표가 없습니다.</div>';
   h+='<label class="btn btn-dl mk-sm" style="cursor:pointer">⬆ 근무편성표 엑셀 올리기<input type="file" accept=".xlsx,.xls,.xlsm" data-act="roster" style="display:none"></label>'+
-     '<div class="mk-dim" style="margin-top:6px">"운항관리센터 근무 편성표(센터)" 엑셀을 그대로 올리면 됩니다. 연·월은 파일 안 날짜로 정해지며, 같은 달은 덮어씁니다.</div></div>';
+     '<div class="mk-dim" style="margin-top:6px">"운항관리센터 근무 편성표(센터)" 엑셀을 그대로 올리면 됩니다. 연·월은 파일 안 날짜로 정해지며, 같은 달은 덮어씁니다.<br>화면에는 <b>근무 공유 앱의 목포센터 근무</b>가 먼저 나옵니다. 올린 엑셀은 공유 앱에 근무가 없는 날에만 쓰입니다.</div></div>';
   h+='<div class="mk-set-sec"><div class="section-title">현장업무 지정표</div>'+
      '<div class="mk-ai-help"><b>지정표가 바뀌었을 때 (AI로 고치기)</b>'+
      '<ol><li>아래 <b>AI용 프롬프트 복사</b>를 누릅니다. 지금 저장된 지정표가 프롬프트에 함께 들어갑니다.</li>'+
@@ -876,8 +929,9 @@ async function uploadRoster(file){
     if(!confirm(p.year+'년 '+p.month+'월 근무표 ('+Object.keys(p.days).length+'일, '+p.names.length+'명)를 저장할까요?')) return;
     var ok=await cloudUpsert('mokpo_roster_'+k, p);
     if(!ok) throw new Error('서버 저장 실패');
-    S.roster[k]=p;
-    toast(p.year+'년 '+p.month+'월 근무표 저장 완료');
+    S.excel[k]=p;
+    var now=await loadRoster(new Date(p.year,p.month-1,1));
+    toast(p.year+'년 '+p.month+'월 근무표 저장 완료'+(now && now.shared ? ' — 화면에는 공유 앱의 목포센터 근무가 먼저 나옵니다' : ''));
     S.date=startOfDay(new Date(p.year,p.month-1, (S.date.getMonth()+1===p.month && S.date.getFullYear()===p.year)?S.date.getDate():1));
     render();
   }catch(e){ toast('근무표 읽기 실패: '+(e.message||e)); }
