@@ -211,7 +211,21 @@ function jindoGroups(t, d){
   return gs;
 }
 /* 그날의 지정표 근무 목록 */
-function planGroups(d){ return IS_JINDO ? jindoGroups(jindoTemplate(d), d) : S.plan; }
+function planGroups(d){ return IS_JINDO ? jindoGroups(jindoTemplate(d), d) : weekendGroups(d); }
+/* 근무표에 토·일도 'D'로 적힌 날: 평일용 D는 빼고, 토·일용 D1의 배를 '조출 D' 하나로 보여 준다.
+   근무표에 D1로 적힌 날(2026년 12월)은 지정표 그대로 */
+function weekendGroups(d){
+  var rd=rosterDay(d);
+  if(!isWeekend(d) || !rd) return S.plan;
+  var drop=[], swap={};
+  S.plan.forEach(function(g){
+    if(g.days!=='weekday' || g.codes.length!==1 || !peopleFor(g,rd).length) return;
+    var w=S.plan.filter(function(x){ return x.days==='weekend' && x.codes.length===1 && x.codes[0]===g.codes[0]+'1'; })[0];
+    if(!w || peopleFor(w,rd).length) return;
+    drop.push(g); swap[w.key]=Object.assign({},w,{label:g.label, codes:g.codes});
+  });
+  return S.plan.filter(function(g){ return drop.indexOf(g)<0; }).map(function(g){ return swap[g.key]||g; });
+}
 /* 점검 기록 번호. 진도는 지정표를 바꿔도 같은 배의 기록이 이어지도록 근무 이름을 넣지 않는다 */
 function rowId(g, r){ return (IS_JINDO?'':g.key+'_')+r.time.replace(':','')+'_'+baseName(r.ship); }
 async function setVariant(name){
