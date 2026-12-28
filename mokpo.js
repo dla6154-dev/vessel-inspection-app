@@ -789,6 +789,22 @@ async function saveNote(id, el){
   maybeAutoPrint();
 }
 
+/* 보고서를 오전·오후 한 번씩만 받는 배 (선명: 평소 오전·오후 첫 항차).
+   첫 항차가 통제·비운항이면 그다음에 운항하는 항차에서 받는다 */
+var HALF_DAY_REPORT = C.center==='mokpo' ? {'우도랜드1':['07:00','13:30'], '슬로시티6':['07:20','13:40']} : {};
+/* 체크할 때 넣을 보고서 기본값: 1=유, 0=무 */
+function defaultReport(ds, info){
+  var m=info.m, hasM=(m.kind==='exact'||m.kind==='near');
+  var ship=baseName(hasM ? m.ship : info.r.ship), firsts=HALF_DAY_REPORT[ship];
+  if(!firsts) return 1;
+  var tm=toMin(hasM ? m.time : info.r.time), pm=tm>=720, voy=S.voy[ds];
+  if(!hasM || !voy || voy.error) return tm<=toMin(firsts[pm?1:0]) ? 1 : 0;
+  return (voy.items||[]).some(function(v){
+    var t=toMin(v.tm);
+    return baseName(v.nm)===ship && v.op===m.port && (t>=720)===pm && t<tm && !/통제|비운/.test(v.st);
+  }) ? 0 : 1;
+}
+
 async function toggleCheck(id, el){
   var ds=ymd(S.date), info=S.rowIndex[id];
   if(!info) return;
@@ -799,7 +815,7 @@ async function toggleCheck(id, el){
     if(cur.by!==S.me && !confirm(cur.by+'님이 체크한 항목입니다. 해제할까요?')){ el.checked=true; return; }
     next=Object.assign({},cur,{deleted:true, at:new Date().toISOString(), changedBy:S.me});
   } else {
-    next=Object.assign(baseRec(ds,info),{by:S.me, report:1, at:new Date().toISOString()});
+    next=Object.assign(baseRec(ds,info),{by:S.me, report:defaultReport(ds,info), at:new Date().toISOString()});
     if(cur && cur.note){ next.note=cur.note; next.noteBy=cur.noteBy; next.noteAt=cur.noteAt; }
   }
   recs[id]=next; render();
@@ -1230,7 +1246,7 @@ return {
       if(CENTER===C.center && el.classList.contains('active') && S.tab==='reg' && !document.hidden && !typing) refresh();
     }, 3*60*1000);
   },
-  _parsePlan: parsePlan, _matchRow: matchRow, _reportHtml: reportHtml, _parseRoster: parseRosterWorkbook, _parseJindo: parseJindoPlan, _groups: planGroups, _state: S
+  _parsePlan: parsePlan, _matchRow: matchRow, _reportHtml: reportHtml, _parseRoster: parseRosterWorkbook, _parseJindo: parseJindoPlan, _groups: planGroups, _defaultReport: defaultReport, _state: S
 };
 }
 
