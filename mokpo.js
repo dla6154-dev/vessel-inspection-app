@@ -212,19 +212,30 @@ function jindoGroups(t, d){
 }
 /* 그날의 지정표 근무 목록 */
 function planGroups(d){ return IS_JINDO ? jindoGroups(jindoTemplate(d), d) : weekendGroups(d); }
-/* 근무표에 토·일도 'D'로 적힌 날: 평일용 D는 빼고, 토·일용 D1의 배를 '조출 D' 하나로 보여 준다.
+/* 근무표에 토·일도 'D'로 적힌 날(2027년 1월부터): D는 요일 구분 없이 평일과 같은 시간·배로 보고 D1은 뺀다.
+   D1에만 있던 배는 평일에 그 배를 맡는 근무로 보낸다(없으면 D에 남긴다).
    근무표에 D1로 적힌 날(2026년 12월)은 지정표 그대로 */
 function weekendGroups(d){
   var rd=rosterDay(d);
   if(!isWeekend(d) || !rd) return S.plan;
-  var drop=[], swap={};
+  var out=S.plan;
   S.plan.forEach(function(g){
     if(g.days!=='weekday' || g.codes.length!==1 || !peopleFor(g,rd).length) return;
     var w=S.plan.filter(function(x){ return x.days==='weekend' && x.codes.length===1 && x.codes[0]===g.codes[0]+'1'; })[0];
     if(!w || peopleFor(w,rd).length) return;
-    drop.push(g); swap[w.key]=Object.assign({},w,{label:g.label, codes:g.codes});
+    var same=function(a){ return function(b){ return a.time===b.time && baseName(a.ship)===baseName(b.ship); }; };
+    out=out.filter(function(x){ return x!==w; });
+    w.rows.filter(function(r){ return !g.rows.some(same(r)); }).forEach(function(r){
+      var moved=false;
+      out=out.map(function(x){
+        if(moved || !x.rows.some(function(b){ return b.days==='weekday' && same(r)(b); })) return x;
+        moved=true;
+        return Object.assign({},x,{rows:x.rows.map(function(b){ return same(r)(b) ? Object.assign({},b,{days:'all'}) : b; })});
+      });
+      if(!moved) out=out.map(function(x){ return x.key===g.key ? Object.assign({},x,{rows:x.rows.concat([r])}) : x; });
+    });
   });
-  return S.plan.filter(function(g){ return drop.indexOf(g)<0; }).map(function(g){ return swap[g.key]||g; });
+  return out;
 }
 /* 점검 기록 번호. 진도는 지정표를 바꿔도 같은 배의 기록이 이어지도록 근무 이름을 넣지 않는다 */
 function rowId(g, r){ return (IS_JINDO?'':g.key+'_')+r.time.replace(':','')+'_'+baseName(r.ship); }
