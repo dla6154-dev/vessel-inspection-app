@@ -793,9 +793,16 @@ async function saveNote(id, el){
    첫 항차가 통제·비운항이면 그다음에 운항하는 항차에서 받는다 */
 var HALF_DAY_REPORT = C.center==='mokpo' ? {'우도랜드1':['07:00','13:30'], '슬로시티6':['07:20','13:40']} : {};
 /* 체크할 때 넣을 보고서 기본값: 1=유, 0=무 */
+/* 진도: 정해진 시각 항차에서만 보고서를 받는 배 (그 외 선박은 전 항차 유) */
+var REPORT_TIMES = IS_JINDO ? {'새섬두레':['10:30'], '가사페리':['07:00','11:30','15:30']} : {};
 function defaultReport(ds, info){
   var m=info.m, hasM=(m.kind==='exact'||m.kind==='near');
   var ship=baseName(hasM ? m.ship : info.r.ship), firsts=HALF_DAY_REPORT[ship];
+  var fixed=REPORT_TIMES[ship];
+  if(fixed){
+    var t0=toMin(hasM ? m.time : info.r.time);
+    return fixed.some(function(x){ return toMin(x)===t0; }) ? 1 : 0;
+  }
   if(!firsts) return 1;
   var tm=toMin(hasM ? m.time : info.r.time), pm=tm>=720, voy=S.voy[ds];
   if(!hasM || !voy || voy.error) return tm<=toMin(firsts[pm?1:0]) ? 1 : 0;
