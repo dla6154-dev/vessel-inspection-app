@@ -233,6 +233,7 @@ input.note-in:hover,input.note-in:focus{border-color:var(--border2);background:r
 .sch-survey-launch{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:12px}
 .sch-survey-launch .btn{flex-shrink:0}
 .sch-survey-wrap{border:1px solid var(--border);border-radius:var(--radius);overflow:hidden}
+.sch-streak-warn{margin:10px 0 0;padding:9px 12px;border-radius:var(--radius);background:#fff1ef;color:var(--red);font-size:13px;font-weight:600;line-height:1.6}
 .sch-stats-wrap{overflow:auto;border:1px solid var(--border);border-radius:var(--radius)}
 .sch-survey-tbl{width:100%;border-collapse:collapse;font-size:11px;background:var(--surface);table-layout:fixed}
 .sch-survey-tbl th,.sch-survey-tbl td{border:1px solid var(--border);text-align:center;padding:0}
@@ -442,6 +443,7 @@ td.cell-trip .sch-worker-sel{color:#1d4ed8;font-weight:700;background:transparen
       <button class="modal-close" onclick="closeSchLeaveSurveyModal()">&#215;</button>
     </div>
     <div class="modal-body">
+      <p class="sch-streak-warn" id="schSurveyStreakWarn" role="status" hidden></p>
       <div class="sch-mode-bar"></div>
       <div class="sch-survey-wrap">
         <table class="sch-survey-tbl" id="schSurveyTable"></table>
@@ -585,6 +587,7 @@ td.cell-trip .sch-worker-sel{color:#1d4ed8;font-weight:700;background:transparen
     <div class="sch-actions">
       <button class="btn btn-surface" onclick="openSchInsModal()"><span class="btn-icon">&#128100;</span><span>인원 관리</span></button>
       <button class="btn btn-surface" onclick="openSchLeaveSurveyModal()" title="휴무표 조사 열기"><span class="btn-icon">&#128197;</span><span>휴무표 조사</span></button>
+      <button class="btn btn-surface" id="schAutoFillButton" onclick="autoFillSchedule()" title="휴무를 뺀 나머지 근무 칸을 자동으로 채웁니다" hidden><span class="btn-icon">&#9881;</span><span>근무 자동 채우기</span></button>
       <button class="btn btn-dl" onclick="downloadScheduleExcel()">&#128229; 엑셀 다운로드</button>
       <button class="btn btn-dl" id="schImageButton" onclick="downloadScheduleImage()">&#128444; 그림추출</button>
     </div>
@@ -598,7 +601,7 @@ td.cell-trip .sch-worker-sel{color:#1d4ed8;font-weight:700;background:transparen
       <div class="sch-stats-wrap">
         <table class="person-table">
           <thead>
-            <tr>
+            <tr id="schStatsHead">
               <th>이름</th>
               <th>희망 휴무</th>
               <th>배정 휴무</th>
@@ -609,6 +612,7 @@ td.cell-trip .sch-worker-sel{color:#1d4ed8;font-weight:700;background:transparen
           <tfoot id="schStatsTfoot"></tfoot>
         </table>
       </div>
+      <p class="sch-streak-warn" id="schStreakWarn" role="status" hidden></p>
     </div>
     <div class="sch-table-wrap">
       <table class="sch-tbl" id="schTable">
@@ -2317,7 +2321,8 @@ function schStKey(m){ return centerPrefix()+'vis_sch_'+schYear+'_'+m; }
 var SCH_SLOTS = {
   jindo: [
     {key:'a', label:'조출A', time:'05:00~13:30', leave:false, required:true},
-    {key:'b', label:'조출B', time:'10:30~19:30', leave:true, hideLeaveBtn:true},
+    {key:'b', label:'조출B1(우수영)', time:'10:30~19:30', leave:true, hideLeaveBtn:true},
+    {key:'e', label:'조출B2(쉬미)', time:'', leave:true, hideLeaveBtn:true, since:2027},   /* 2027년 1월부터: 조출B를 우수영 출근과 쉬미 출근으로 나눔 (같은 날 둘 중 한 칸만 씀) */
     {key:'c', label:'정상1', time:'', leave:true, required:true},
     {key:'d', label:'정상2', time:'', leave:true}
   ],
@@ -2332,7 +2337,10 @@ var SCH_SLOTS = {
   ]
   /* 목포·하의·흑산·도초: 근무 시간이 정해지면 여기에 추가 (없으면 basic 사용) */
 };
-function getSlots(){ return SCH_SLOTS[CENTER] || SCH_SLOTS.basic; }
+function getSlots(){
+  var s = SCH_SLOTS[CENTER] || SCH_SLOTS.basic;
+  return s.filter(function(x){ return !x.since || schYear >= x.since; });
+}
 
 /* 휴무 칸 수 = 전체 인원 - 하루 최소 근무 인원 (진도는 조출A·정상1 두 칸만 필수) */
 function getHuumuCount(){
@@ -2771,7 +2779,7 @@ function applySchLeaveSurveyToData(m, data, survey, prevSurvey){
     var shiftAssign = {};
     var shiftWanted = {};
     var prevAutoShift = [];
-    var shiftKeys = {5:['a'], 6:['b'], 7:CENTER === 'jindo' ? ['c','d'] : []};
+    var shiftKeys = {5:['a'], 6:(row.e ? ['b','e'] : ['b']), 7:CENTER === 'jindo' ? ['c','d'] : []};   /* 조출B는 우수영(b)이 기본, 쉬미(e)에 넣어 둔 사람은 그대로 */
     [5,6,7].forEach(function(st){
       prevAutoShift = prevAutoShift.concat(surveyNamesForDay(d, prevSurvey, st));
       surveyNamesForDay(d, survey, st).forEach(function(name){ shiftWanted[name] = st; });
@@ -2786,7 +2794,7 @@ function applySchLeaveSurveyToData(m, data, survey, prevSurvey){
         return place(x) - place(y);
       });
       names.forEach(function(name){
-        var key = pickKey(shiftKeys[st], name);
+        var key = pickKey(shiftKeys[st], name, st === 6);
         if(key) shiftAssign[key] = name;
       });
     });
@@ -2984,24 +2992,204 @@ function renderSchLeaveStats(m, data, survey){
     }
   }
 
+  /* 진도: 조출A·조출B·정상 근무 횟수도 함께 보여 공정하게 나뉘었는지 확인한다 */
+  var shiftCols = CENTER === 'jindo';
+  var shiftCount = schShiftCounts(data, days);
+  var head = document.getElementById('schStatsHead');
+  if(head) head.innerHTML = '<th>이름</th><th>희망 휴무</th><th>배정 휴무</th><th>연가</th>'+(shiftCols?'<th>조출A</th><th>조출B</th><th>정상</th>':'');
   var bodyHtml = '';
-  var sumWanted = 0, sumOff = 0, sumLeave = 0;
+  var sumWanted = 0, sumOff = 0, sumLeave = 0, sumShift = {A:0, B:0, N:0};
   names.forEach(function(name){
     var item = stats[name] || {wanted:0, off:0, leave:0};
+    var sc = shiftCount[name] || {A:0, B:0, N:0};
     sumWanted += item.wanted;
     sumOff += item.off;
     sumLeave += item.leave;
+    ['A','B','N'].forEach(function(t){ sumShift[t] += sc[t]; });
     var rowClass = SCH_FOCUS_NAME === name ? ' class="active"' : '';
-    bodyHtml += '<tr'+rowClass+'><td><button type="button" class="sch-name-btn'+(SCH_FOCUS_NAME===name?' active':'')+'" data-sch-focus-name="'+escHtml(name)+'">'+escHtml(name)+'</button></td><td>'+item.wanted+'</td><td>'+item.off+'</td><td>'+item.leave+'</td></tr>';
+    bodyHtml += '<tr'+rowClass+'><td><button type="button" class="sch-name-btn'+(SCH_FOCUS_NAME===name?' active':'')+'" data-sch-focus-name="'+escHtml(name)+'">'+escHtml(name)+'</button></td><td>'+item.wanted+'</td><td>'+item.off+'</td><td>'+item.leave+'</td>'+(shiftCols?'<td>'+sc.A+'</td><td>'+sc.B+'</td><td>'+sc.N+'</td>':'')+'</tr>';
   });
-  if(!bodyHtml) bodyHtml = '<tr><td colspan="4" style="color:var(--text3);padding:14px">인원을 등록하면 휴무 현황이 표시됩니다</td></tr>';
+  if(!bodyHtml) bodyHtml = '<tr><td colspan="'+(shiftCols?7:4)+'" style="color:var(--text3);padding:14px">인원을 등록하면 휴무 현황이 표시됩니다</td></tr>';
   tbody.innerHTML = bodyHtml;
   tbody.querySelectorAll('[data-sch-focus-name]').forEach(function(btn){
     btn.addEventListener('click', function(){
       toggleSchFocusName(this.dataset.schFocusName);
     });
   });
-  tfoot.innerHTML = '<tr><td>합계</td><td>'+sumWanted+'</td><td>'+sumOff+'</td><td>'+sumLeave+'</td></tr>';
+  renderSchStreakWarn(m, data, survey);
+  tfoot.innerHTML = '<tr><td>합계</td><td>'+sumWanted+'</td><td>'+sumOff+'</td><td>'+sumLeave+'</td>'+(shiftCols?'<td>'+sumShift.A+'</td><td>'+sumShift.B+'</td><td>'+sumShift.N+'</td>':'')+'</tr>';
+}
+
+/* 7일 이상 연속 근무 찾기: 휴무·연가·출장·공가가 아니면 근무로 본다 (지난달 끝부분도 이어서 셈) */
+var SCH_MAX_STREAK = 6;
+function schOffNames(row, d, survey){
+  var off = {};
+  Object.keys(row || {}).forEach(function(k){
+    var cell = row[k];
+    if(!cell || !cell.worker) return;
+    if(/^h\d+$/.test(k) || cell.leave || cell.trip || cell.gong) off[cell.worker] = true;
+  });
+  Object.keys(survey || {}).forEach(function(p){
+    var st = surveyState(p, d, survey);
+    if(st >= 1 && st <= 4) off[p] = true;
+  });
+  return off;
+}
+function findSchStreaks(m, data, survey){
+  var people = SCH_INSPECTORS.slice(), days = DAYS_IN[m] || 31;
+  var run = {}, start = {}, out = [];
+  var py = m > 1 ? schYear : schYear - 1, pm = m > 1 ? m - 1 : 12, prevData = null, prevSurvey = {};
+  try{
+    prevData = JSON.parse(localStorage.getItem(centerPrefix()+'vis_sch_'+py+'_'+pm) || 'null');
+    prevSurvey = normalizeSchLeaveSurvey(JSON.parse(localStorage.getItem(centerPrefix()+'vis_sch_leave_survey_'+py+'_'+pm) || '{}'));
+  }catch(e){}
+  people.forEach(function(p){ run[p] = 0; start[p] = 1; });
+  if(prevData){
+    var pdays = new Date(py, pm, 0).getDate();
+    people.forEach(function(p){
+      for(var d=pdays; d>=1; d--){
+        var row = prevData[d] || {};
+        var worked = Object.keys(row).some(function(k){ return /^[a-d]$/.test(k) && row[k] && row[k].worker === p; });
+        if(!worked || schOffNames(row, d, prevSurvey)[p]) break;
+        run[p]++;
+      }
+      start[p] = 1 - run[p];
+    });
+  }
+  function close(p, endDay){
+    if(run[p] > SCH_MAX_STREAK) out.push({name:p, from:start[p], to:endDay, days:run[p]});
+  }
+  for(var d=1; d<=days; d++){
+    var off = schOffNames(data[d], d, survey);
+    /* 근무를 넣은 날은 실제 근무 칸으로, 아직 비어 있는 날은 쉬지 않는 사람을 근무로 본다 */
+    var row = data[d] || {}, workers = {};
+    ['a','b','e','c','d'].forEach(function(k){
+      var cell = row[k];
+      if(cell && cell.worker && !cell.leave && !cell.trip && !cell.gong) workers[cell.worker] = true;
+    });
+    var filled = Object.keys(workers).length > 0;
+    people.forEach(function(p){
+      if(off[p] || (filled && !workers[p])){ close(p, d - 1); run[p] = 0; start[p] = d + 1; }
+      else run[p]++;
+    });
+  }
+  people.forEach(function(p){ close(p, days); });
+  return out;
+}
+function renderSchStreakWarn(m, data, survey){
+  /* 아직 휴무를 하나도 넣지 않은 달은 경고하지 않는다 */
+  var started = Object.keys(survey || {}).length > 0 || Object.keys(data || {}).some(function(d){
+    return Object.keys(data[d] || {}).some(function(k){ return /^h\d+$/.test(k) && data[d][k] && data[d][k].worker; });
+  });
+  var list = started ? findSchStreaks(m, data, survey) : [];
+  var text = list.length ? '7일 이상 연속 근무: ' + list.map(function(x){
+    var from = x.from < 1 ? '지난달 ' + (new Date(schYear, m - 1, x.from).getDate()) + '일' : x.from + '일';
+    return x.name + ' ' + from + '~' + x.to + '일 (' + x.days + '일)';
+  }).join(', ') + ' — 사이에 휴무를 넣어 주세요.' : '';
+  ['schStreakWarn','schSurveyStreakWarn'].forEach(function(id){
+    var el = document.getElementById(id);
+    if(!el) return;
+    el.hidden = !text;
+    el.textContent = text;
+  });
+  return list;
+}
+
+/* 실제 근무한 칸 수 (연가·출장·공가로 들어간 칸은 빼고) */
+function schShiftCounts(data, days){
+  var out = {};
+  for(var d=1; d<=days; d++){
+    var row = data[d] || {};
+    [['a','A'],['b','B'],['e','B'],['c','N'],['d','N']].forEach(function(pair){
+      var cell = row[pair[0]];
+      if(!cell || !cell.worker || cell.leave || cell.trip || cell.gong) return;
+      var c = out[cell.worker] || (out[cell.worker] = {A:0, B:0, N:0});
+      c[pair[1]]++;
+    });
+  }
+  return out;
+}
+
+/* ── 진도 근무 자동 채우기 ──
+   휴무·연가·출장·공가와 휴무표 조사에서 정한 근무는 그대로 두고, 나머지 근무 칸을 채운다.
+   근무 인원 2명: 조출A·정상1 / 3명: +조출B / 4명: +정상2
+   - 센터장(김보람)은 주로 정상, 조출은 가끔
+   - 숙소가 없는 사람(김보람·김주인)은 쉰 다음 날 되도록 정상
+   - 조출B 다음 날 조출A(05:00)는 되도록 피함
+   - 나머지는 사람별 조출A·조출B·정상 횟수가 고르게 */
+var JINDO_AUTO_RULES = {mostlyNormal:['김보람'], noLodging:['김보람','김주인']};
+function autoFillScheduleData(m, data, survey){
+  var people = SCH_INSPECTORS.slice();
+  var days = DAYS_IN[m] || 31, hn = getHuumuCount();
+  var count = {};
+  people.forEach(function(p){ count[p] = {A:0, B:0, N:0}; });
+  var typeOf = {a:'A', b:'B', e:'B', c:'N', d:'N'};
+  var prevOff = {}, prevB = '';
+  if(m > 1){
+    var prevSurvey = loadSchLeaveSurvey(m - 1), last = DAYS_IN[m - 1] || 31;
+    Object.keys(prevSurvey).forEach(function(p){ if(surveyState(p, last, prevSurvey)) prevOff[p] = true; });
+  }
+  function isAbsence(cell){ return !!(cell && (cell.leave || cell.trip || cell.gong)); }
+  function st2(cell){ return cell.leave ? 2 : (cell.trip ? 3 : 4); }
+  function cost(p, slot){
+    var t = typeOf[slot], c = count[p] || {A:0, B:0, N:0}, v = c[t];
+    if(t !== 'N'){
+      if(JINDO_AUTO_RULES.mostlyNormal.indexOf(p) !== -1) v += 6;
+      if(prevOff[p] && JINDO_AUTO_RULES.noLodging.indexOf(p) !== -1) v += 6;
+      if(t === 'A' && prevB === p) v += 2;
+    }
+    return v;
+  }
+  function permutations(list){
+    if(list.length <= 1) return [list];
+    var out = [];
+    list.forEach(function(x, i){
+      permutations(list.slice(0, i).concat(list.slice(i + 1))).forEach(function(rest){ out.push([x].concat(rest)); });
+    });
+    return out;
+  }
+  for(var d=1; d<=days; d++){
+    var row = data[d] || (data[d] = {});
+    var off = {}, locked = {};
+    for(var j=1; j<=hn; j++){ var hw = row['h'+j] && row['h'+j].worker; if(hw) off[hw] = true; }
+    people.forEach(function(p){ var st = surveyState(p, d, survey); if(st >= 1 && st <= 4) off[p] = true; });
+    ['a','b','e','c','d'].forEach(function(k){
+      var cell = row[k] || {worker:''};
+      var st = cell.worker ? surveyState(cell.worker, d, survey) : 0;
+      /* 같은 날 휴무인 사람의 연가·출장·공가 칸은 남은 표시이므로 지운다 */
+      if(isAbsence(cell) && cell.worker && !(off[cell.worker] && surveyState(cell.worker, d, survey) !== st2(cell))){ locked[k] = true; off[cell.worker] = true; }
+      else if(cell.worker && st >= 5 && st <= 7){ locked[k] = true; }
+      else row[k] = {worker:'', leave:false};
+    });
+    var lockedWorkers = {};
+    Object.keys(locked).forEach(function(k){ lockedWorkers[row[k].worker] = true; });
+    var free = people.filter(function(p){ return !off[p] && !lockedWorkers[p]; });
+    var slots = ['a','c','b','d'].filter(function(k){ return !locked[k]; }).slice(0, free.length);
+    var best = null, bestCost = Infinity;
+    permutations(free).forEach(function(order){
+      var total = 0;
+      slots.forEach(function(k, i){ total += cost(order[i], k); });
+      if(total < bestCost){ bestCost = total; best = order; }
+    });
+    slots.forEach(function(k, i){ row[k] = {worker:best[i], leave:false}; });
+    ['a','b','e','c','d'].forEach(function(k){
+      var cell = row[k];
+      if(cell && cell.worker && !isAbsence(cell) && count[cell.worker]) count[cell.worker][typeOf[k]]++;
+    });
+    prevOff = off;
+    prevB = row.b && !isAbsence(row.b) ? row.b.worker : '';
+  }
+  return data;
+}
+function autoFillSchedule(){
+  if(CENTER !== 'jindo') return;
+  if(!confirm(schYear+'년 '+schMonth+'월 근무 칸을 자동으로 다시 채웁니다.\n휴무·연가·출장·공가와 휴무표 조사에서 정한 근무는 그대로 둡니다.\n직접 넣은 근무는 바뀔 수 있습니다. 계속할까요?')) return;
+  setActiveSchLeaveSurvey(schMonth);
+  var data = autoFillScheduleData(schMonth, collectSchData(schMonth), SCH_LEAVE_SURVEY);
+  localStorage.setItem(schStKey(schMonth), JSON.stringify(data));
+  renderSchedule(schMonth);
+  var streaks = findSchStreaks(schMonth, data, SCH_LEAVE_SURVEY);
+  showToast(streaks.length ? '근무를 채웠습니다. 7일 이상 연속 근무가 있으니 휴무를 확인해 주세요' : '근무를 채웠습니다. 확인 후 전체 저장을 눌러 주세요');
 }
 
 /* 공휴일 — API 자동 로드, 연도별 캐시 */
@@ -3083,6 +3271,8 @@ function buildSchTabs(){
 }
 
 function updateSchMonthLabel(){
+  var autoBtn = document.getElementById('schAutoFillButton');
+  if(autoBtn) autoBtn.hidden = CENTER !== 'jindo';
   var el = document.getElementById('schMonthLabel');
   if(el) el.textContent = schYear + '년 ' + schMonth + '월';
   var meta = document.getElementById('schPageMeta');
@@ -3357,11 +3547,11 @@ async function syncToWorkWidget(m, schData){
 
     /* ─── 근무유형: 라벨로 기존 항목 찾거나 없으면 생성 ─── */
     var slots = getSlots();
-    var slotColorMap = {a:4, b:0, c:6, d:1};
+    var slotColorMap = {a:4, b:0, c:6, d:1, e:5};
 
     /* 진도센터 근무 이름. old는 바꾸기 전 이름으로, 있으면 같은 유형의 이름만 고쳐 쓴다 */
     var JINDO_LABELS = {
-      a:{label:'조출A', old:'근무A'}, b:{label:'조출B', old:'근무B'},
+      a:{label:'조출A', old:'근무A'}, b:{label:'우수영B', old:'조출B'}, e:{label:'쉬미B', old:''},
       c:{label:'정상A', old:'정상1'}, d:{label:'정상B', old:'정상2'}
     };
 

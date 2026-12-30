@@ -187,7 +187,8 @@ function jindoChoices(d){
   var list=S.plan.filter(function(t){ return t.from<=t.to ? (md>=t.from&&md<=t.to) : (md>=t.from||md<=t.to); });
   if(!list.length) return [];
   var ns=list.map(function(t){return t.n;}), want=Math.min(Math.max(people.length,Math.min.apply(null,ns)),Math.max.apply(null,ns));
-  var fit=function(t){ return t.groups.filter(function(g){ return codes.indexOf(g.codes[0])>=0; }).length; };
+  var hint=((S.roster[ymKey(d)]||{}).hints||{})[String(d.getDate())]||'';   /* 근무표에 우수영B/쉬미B로 적힌 날은 그 지정표를 먼저 */
+  var fit=function(t){ return t.groups.filter(function(g){ return codes.indexOf(g.codes[0])>=0; }).length*2 + (hint && t.name.indexOf(hint)>=0 ? 1 : 0); };
   return list.filter(function(t){ return t.n===want; }).map(function(t,i){ return {t:t,i:i,f:fit(t)}; })
     .sort(function(a,b){ return b.f-a.f || a.i-b.i; }).map(function(x){ return x.t; });
 }
@@ -442,11 +443,12 @@ async function loadShared(){
 /* 공유 앱 근무 → {days:{'1':{A:[이름]}}}. 휴무·연가·출장·공가는 현장 근무가 아니므로 뺀다 */
 function sharedRoster(o, d){
   if(!o) return null;
-  var code={}, order=[];
+  var code={}, order=[], hintOf={}, hints={};
   (o.core.workTypes||[]).forEach(function(w){
     if(w.dispatchSiteId!==SHARED_SITE) return;
     var l=String(w.label||'').replace(/\s/g,''), c=null;
     if(/^조출.+/.test(l)) c=l.slice(2);
+    else if(IS_JINDO && /^(우수영|쉬미)B$/.test(l)){ c='B'; hintOf[w.id]=l; }   /* 2027: 조출B를 출근지(우수영/쉬미)로 나눠 적는다. 지정표 근무는 그대로 B */
     else if(l==='정상' || /^연장.+/.test(l) || (IS_JINDO && /^(정상|연장)/.test(l))) c=l;
     if(c){ code[w.id]=c; order.push(c); }
   });
@@ -460,11 +462,12 @@ function sharedRoster(o, d){
       if(!c) return;
       var day=String(+ds.slice(8)), rec=days[day]=days[day]||{};
       rec[c]=rec[c]||[]; if(rec[c].indexOf(n)<0) rec[c].push(n);
+      if(hintOf[sch[k][ds]]) hints[day]=hintOf[sch[k][ds]];
       used[c]=true; if(names.indexOf(n)<0) names.push(n);
     });
   });
   if(!names.length) return null;
-  return {days:days, names:names, codes:uniq(order).filter(function(c){return used[c];}), updatedAt:o.updatedAt};
+  return {days:days, names:names, hints:hints, codes:uniq(order).filter(function(c){return used[c];}), updatedAt:o.updatedAt};
 }
 /* 공유 앱 근무가 우선. 공유 앱에 근무가 하나도 없는 날만 올린 엑셀로 채운다 */
 async function loadRoster(d){
@@ -661,7 +664,7 @@ function regBody(){
   var choices=IS_JINDO ? jindoChoices(d) : [], tpl=IS_JINDO ? jindoTemplate(d) : null;
   if(tpl) html+='<div class="mk-info">지정표 '+esc(tpl.season)+' · '+(choices.length>1
     ? choices.slice().sort(function(a,b){ return S.plan.indexOf(a)-S.plan.indexOf(b); }).map(function(t){ return '<button class="month-tab'+(t===tpl?' active':'')+'" data-act="variant" data-v="'+esc(t.name)+'">'+esc(t.name)+'</button>'; }).join('')+
-      '<span class="mk-dim">가사페리 쉬미 07:00편을 점검하는 날은 (쉬미)를 고르세요</span>'
+      '<span class="mk-dim">가사페리 쉬미 07:00편을 점검하는 날은 (쉬미B)를 고르세요</span>'
     : '<b>'+esc(tpl.name)+'</b>')+'</div>';
   var groups=planGroups(d).filter(function(g){ return groupVisible(g,d,isPrevShift(g)?rdPrev:rd); });
   groups=groups.filter(isPrevShift).concat(groups.filter(function(g){ return !isPrevShift(g); }));
