@@ -311,11 +311,6 @@
     [2, 5, 7].forEach(function (i) { ctx.beginPath(); ctx.moveTo(cx[i], yH); ctx.lineTo(cx[i], yEnd); ctx.stroke(); });
     ctx.lineWidth = 1.8; ctx.strokeRect(X0, yT, tw, yEnd - yT);
     ctx.beginPath(); ctx.moveTo(X0, yR); ctx.lineTo(X0 + tw, yR); ctx.lineWidth = 1.2; ctx.stroke();
-    /* 아래 설명 */
-    var ny = yEnd + 11;
-    var season = tpl0 ? ' (' + tpl0.season + ')' : '';
-    T('* 조출(A-진도, B1-우수영, B2-쉬미) ' + tmA + ' / 정상 ' + tmN + season, X0 + 2, ny, 7.4, '#000', false, 'left', tw);
-    T('* 업무관련 휴무, 조출, 연장근무 등을 변경(명령)할 수 있다.', X0 + 2, ny + 10.5, 7.4, '#000', false, 'left', tw);
     /* 오른쪽: 이 배의 시간표 */
     var px = X0 + tw + 10, pw = PW - 18 - px, forms = sheet.used, fw = (pw - 36) / Math.max(1, forms.length);
     box(px, yT, pw, titleH, '#fff', 1.6);
