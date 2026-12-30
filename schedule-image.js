@@ -193,6 +193,199 @@
     } catch (error) { console.error(error); showToast('그림을 생성하지 못했습니다. 다시 시도해 주세요.'); }
     finally { button.disabled = false; button.textContent = label; }
   }
-  root.ScheduleImage = { model: model, render: render, png300: png300 };
+  /* ───────── 선박별 그림: A4 절반(가로) · 위는 근무 달력, 아래는 그 배의 시간표 ─────────
+     시간표는 현장업무 지정표에서 읽는다. 같은 시간도 그날 근무 형태(2인·3인 우수영B·3인 쉬미B)에 따라
+     점검하는 근무가 달라서 형태별로 칸을 나눈다. */
+  var SH = 420.945;                       /* A4 높이의 절반 */
+  function shipBase(n) { return String(n || '').replace(/\s/g, '').replace(/호$/, ''); }
+  function seasonList(plan, md) {
+    return plan.filter(function (t) { return t.from <= t.to ? (md >= t.from && md <= t.to) : (md >= t.from || md <= t.to); });
+  }
+  /* 그날 근무표 → 지정표(근무 형태). 근무한 사람 수로 2인/3인을 고르고, 쉬미 칸이면 쉬미B, 우수영 칸이면 우수영B */
+  function dayTemplate(plan, month, d, row, slots) {
+    var list = seasonList(plan, month * 100 + d);
+    if (!list.length) return null;
+    var workers = {}, used = {};
+    slots.forEach(function (s) {
+      var v = row[s.key] || {};
+      if (v.worker && !(v.leave || v.trip || v.gong)) { workers[v.worker] = 1; used[s.key] = 1; }
+    });
+    var n = Object.keys(workers).length, ns = list.map(function (t) { return t.n; });
+    var want = Math.min(Math.max(n, Math.min.apply(null, ns)), Math.max.apply(null, ns));
+    var cand = list.filter(function (t) { return t.n === want; });
+    if (!cand.length) cand = list;
+    function pick(re) { return cand.filter(function (t) { return re.test(t.name); })[0]; }
+    function plain() { return cand.filter(function (t) { return !/쉬미/.test(t.name); })[0] || cand[0]; }
+    if (used.e) return pick(/쉬미/) || cand[0];
+    if (used.b) return pick(/우수영/) || pick(/쉬미/) || cand[0];
+    return plain();
+  }
+  function tplTag(t) { return t ? (t.name.replace(/^\d+\s*인\s*\(?/, '').replace(/\)\s*$/, '') || t.name) : ''; }
+  function dutyLabel(t, g) {
+    var l = String(g.label || '').replace(/\s/g, '');
+    if (l === '조출B') return /쉬미/.test(t.name) ? '쉬미B' : '우수영B';
+    return /^정상/.test(l) ? '정상A' : l;
+  }
+  function shipSheets(input, plan) {
+    var m = model(input), dayTpl = [], used = [];
+    for (var d = 1; d <= m.days; d++) {
+      var t = dayTemplate(plan, m.month, d, input.data[d] || {}, input.slots);
+      dayTpl.push(t);
+      if (t && used.indexOf(t) < 0) used.push(t);
+    }
+    used.sort(function (a, b) { return plan.indexOf(a) - plan.indexOf(b); });
+    var ships = {}, order = [];
+    used.forEach(function (t, ti) {
+      t.groups.forEach(function (g) {
+        g.rows.forEach(function (r) {
+          var key = shipBase(r.ship);
+          if (!ships[key]) { ships[key] = { name: String(r.ship).trim(), rows: {} }; order.push(key); }
+          var rk = r.time + '|' + r.place;
+          var e = ships[key].rows[rk] || (ships[key].rows[rk] = { time: r.time, place: r.place, duty: {} });
+          e.duty[ti] = dutyLabel(t, g);
+        });
+      });
+    });
+    order.sort(function (a, b) { return ships[a].name < ships[b].name ? -1 : 1; });
+    return { m: m, dayTpl: dayTpl, used: used, ships: order.map(function (k) {
+      var s = ships[k];
+      return { name: s.name, rows: Object.keys(s.rows).map(function (x) { return s.rows[x]; }).sort(function (a, b) { return a.time < b.time ? -1 : a.time > b.time ? 1 : 0; }) };
+    }) };
+  }
+  /* 선박별 그림에 넣을 배 (현장에서 헷갈리는 두 척) */
+  var SHIP_SHEET_SHIPS = ['가사페리', '해진고속카페리'];
+  var DUTY_SHOW = { '조출A': '조출A\n(진도)', '우수영B': '조출B1\n(우수영)', '쉬미B': '조출B2\n(쉬미)', '정상A': '정상A', '정상B': '정상B' };
+  var DUTY_FILL = { '조출A': '#e4f2e8', '우수영B': '#ece4f7', '쉬미B': '#e1ecf9', '정상A': '#fdebd8', '정상B': '#fdebd8' };
+  var DUTY_INK = { '조출A': '#2e7046', '우수영B': '#6b3d9a', '쉬미B': '#2c5f96', '정상A': '#9a5413', '정상B': '#9a5413' };
+  /* 근무 편성표(공문) 모양 그대로, 오른쪽에 그 배의 시간표. A4 세로 */
+  function renderShip(sheet, ship, createCanvas) {
+    var PW = 595.28, PH = 841.89, X0 = 18, m = sheet.m, input = sheet.input;
+    var canvas = createCanvas(2480, 3508), ctx = canvas.getContext('2d');
+    ctx.scale(2480 / PW, 3508 / PH); ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, PW, PH);
+    function T(v, x, y, size, color, bold, align, maxW) { font(ctx, size, bold); ctx.fillStyle = color || '#000'; ctx.textAlign = align || 'left'; ctx.fillText(String(v), x, y, maxW || PW); ctx.textAlign = 'left'; }
+    function TC(v, cx, cy, size, color, bold, maxW) {            /* 칸 가운데에 (줄바꿈 가능) */
+      var ls = String(v).split('\n'), lh = size * 1.18, y0 = cy - (ls.length - 1) * lh / 2 + size * 0.34;
+      ls.forEach(function (ln, i) { T(ln, cx, y0 + i * lh, size, color, bold, 'center', maxW); });
+    }
+    function box(x, y, w, h, fill, lw) { if (fill) { ctx.fillStyle = fill; ctx.fillRect(x, y, w, h); } ctx.strokeStyle = '#000'; ctx.lineWidth = lw || .6; ctx.strokeRect(x, y, w, h); }
+    var cw = [26, 24, 52, 52, 52, 52, 52, 43, 43], tw = cw.reduce(function (a, b) { return a + b; }, 0);
+    var cx = [X0]; cw.forEach(function (w, i) { cx.push(cx[i] + w); });
+    var titleH = 34, h1 = 16, h2 = 28, yT = 18, yH = yT + titleH, yR = yH + h1 + h2;
+    var hn = input.huumu || 2, rowH = Math.min(22, (PH - 18 - 52 - yR) / m.days);
+    /* 제목 */
+    box(X0, yT, tw, titleH, '#fff', 1.6);
+    TC(m.year + '년 ' + m.month + '월 운항관리센터 근무 편성표(' + String(m.center).replace(/센터$/, '') + ')', X0 + tw / 2, yT + titleH / 2, 14.5, '#000', true, tw - 10);
+    /* 머리글 */
+    var tpl0 = sheet.used[0], tm = {};
+    if (tpl0) tpl0.groups.forEach(function (g) { var l = String(g.label).replace(/\s/g, ''); if (!tm[l]) tm[l] = String(g.time || '').replace(/\s/g, ''); });
+    var tmA = tm['조출A'] || tm['조출B'] || '', tmN = tm['정상'] || '';
+    [['날\n짜', 0, 1], ['요일', 1, 1]].forEach(function (h) { box(cx[h[1]], yH, cw[h[1]], h1 + h2, '#fff'); TC(h[0], cx[h[1]] + cw[h[1]] / 2, yH + (h1 + h2) / 2, 8.5, '#000', true); });
+    box(cx[2], yH, cw[2] + cw[3] + cw[4], h1, '#fff'); TC('조 기 출 근' + (tmA ? '  ' + tmA : ''), cx[2] + (cw[2] + cw[3] + cw[4]) / 2, yH + h1 / 2, 8.2, '#000', true);
+    box(cx[5], yH, cw[5] + cw[6], h1, '#fff'); TC('정 상' + (tmN ? '  ' + tmN : ''), cx[5] + (cw[5] + cw[6]) / 2, yH + h1 / 2, 8.2, '#000', true);
+    box(cx[7], yH, cw[7] + cw[8], h1 + h2, '#fff2cc'); TC('휴  무', cx[7] + (cw[7] + cw[8]) / 2, yH + (h1 + h2) / 2, 11, '#000', true);
+    [['조출A\n(진도)', 2], ['조출B1\n(우수영)', 3], ['조출B2\n(쉬미)', 4], ['정상A', 5], ['정상B', 6]].forEach(function (h) {
+      box(cx[h[1]], yH + h1, cw[h[1]], h2, '#fff'); TC(h[0], cx[h[1]] + cw[h[1]] / 2, yH + h1 + h2 / 2, 8.2, '#000', true, cw[h[1]] - 3);
+    });
+    /* 본문 */
+    var keys = ['a', 'b', 'e', 'c', 'd'], DOW = ['일', '월', '화', '수', '목', '금', '토'];
+    for (var d = 1; d <= m.days; d++) {
+      var y = yR + (d - 1) * rowH, dow = new Date(m.year, m.month - 1, d).getDay(), row = input.data[d] || {};
+      var off = dow === 0 || dow === 6 || (input.holidays || []).indexOf(d) >= 0, bg = off ? '#ffff00' : '#fff';
+      for (var i = 0; i < 9; i++) box(cx[i], y, cw[i], rowH, bg);
+      TC(d, cx[0] + cw[0] / 2, y + rowH / 2, 9, '#000', true);
+      TC(DOW[dow], cx[1] + cw[1] / 2, y + rowH / 2, 9, '#000', true);
+      keys.forEach(function (k, j) {
+        var v = row[k] || {}, col = 2 + j;
+        if (!v.worker) return;
+        var plainCol = k === 'd';   /* 정상B 칸은 색·기울임 없이 이름만 */
+        var fill = plainCol ? '' : v.leave ? '#ffc000' : v.gong ? '#92d050' : v.trip ? '#bdd7ee' : '';
+        if (fill) { ctx.fillStyle = fill; ctx.fillRect(cx[col] + .3, y + .3, cw[col] - .6, rowH - .6); }
+        if (v.leave && !plainCol) { font(ctx, 10, true); ctx.font = 'italic ' + ctx.font; ctx.fillStyle = '#000'; ctx.textAlign = 'center'; ctx.fillText(v.worker, cx[col] + cw[col] / 2, y + rowH / 2 + 3.5, cw[col] - 4); ctx.textAlign = 'left'; }
+        else TC(v.worker, cx[col] + cw[col] / 2, y + rowH / 2, 10, '#000', true, cw[col] - 4);
+      });
+      for (var h = 1; h <= hn && h <= 2; h++) { var hv = row['h' + h] || {}; if (hv.worker) TC(hv.worker, cx[6 + h] + cw[6 + h] / 2, y + rowH / 2, 10, '#000', true, cw[6 + h] - 4); }
+    }
+    var yEnd = yR + m.days * rowH;
+    /* 굵은 구분선 */
+    ctx.strokeStyle = '#000'; ctx.lineWidth = 1.5;
+    [2, 5, 7].forEach(function (i) { ctx.beginPath(); ctx.moveTo(cx[i], yH); ctx.lineTo(cx[i], yEnd); ctx.stroke(); });
+    ctx.lineWidth = 1.8; ctx.strokeRect(X0, yT, tw, yEnd - yT);
+    ctx.beginPath(); ctx.moveTo(X0, yR); ctx.lineTo(X0 + tw, yR); ctx.lineWidth = 1.2; ctx.stroke();
+    /* 아래 설명 */
+    var ny = yEnd + 11;
+    var season = tpl0 ? ' (' + tpl0.season + ')' : '';
+    T('* 조출(A-진도, B1-우수영, B2-쉬미) ' + tmA + ' / 정상 ' + tmN + season, X0 + 2, ny, 7.4, '#000', false, 'left', tw);
+    T('* 업무관련 휴무, 조출, 연장근무 등을 변경(명령)할 수 있다.', X0 + 2, ny + 10.5, 7.4, '#000', false, 'left', tw);
+    /* 오른쪽: 이 배의 시간표 */
+    var px = X0 + tw + 10, pw = PW - 18 - px, forms = sheet.used, fw = (pw - 36) / Math.max(1, forms.length);
+    box(px, yT, pw, titleH, '#fff', 1.6);
+    TC(ship.name + '\n출항 전 점검 시간표', px + pw / 2, yT + titleH / 2, 11, '#000', true, pw - 6);
+    box(px, yH, 36, h1 + h2, '#e8eef5'); TC('시간', px + 18, yH + (h1 + h2) / 2, 9, '#000', true);
+    forms.forEach(function (t, i) { box(px + 36 + i * fw, yH, fw, h1 + h2, '#e8eef5'); TC(tplTag(t), px + 36 + (i + .5) * fw, yH + (h1 + h2) / 2, 9.5, '#000', true, fw - 4); });
+    var sr = Math.min(40, (PH - 18 - yR - 150) / Math.max(1, ship.rows.length));
+    ship.rows.forEach(function (e, ri) {
+      var y = yR + ri * sr;
+      box(px, y, 36, sr, '#fff'); TC(e.time + '\n' + e.place, px + 18, y + sr / 2, 9.5, '#000', true, 34);
+      forms.forEach(function (t, i) {
+        var dd = e.duty[i], x = px + 36 + i * fw;
+        box(x, y, fw, sr, dd ? DUTY_FILL[dd] || '#f1f4f7' : '#fff');
+        if (!dd) TC('—', x + fw / 2, y + sr / 2, 10, '#9aa7b6', false);
+        else TC(DUTY_SHOW[dd] || dd, x + fw / 2, y + sr / 2, 8.8, DUTY_INK[dd] || '#000', true, fw - 3);
+      });
+    });
+    ctx.strokeStyle = '#000'; ctx.lineWidth = 1.8; ctx.strokeRect(px, yH, pw, h1 + h2 + ship.rows.length * sr - 0);
+    ctx.lineWidth = 1.8; ctx.strokeRect(px, yH, pw, h1 + h2);
+    ctx.beginPath(); ctx.moveTo(px, yR); ctx.lineTo(px + pw, yR); ctx.stroke();
+    return canvas;
+  }
+  async function downloadShipImages() {
+    var button = document.getElementById('schShipImageButton');
+    if (!button || button.disabled) return;
+    var label = button.textContent;
+    button.disabled = true; button.textContent = '그림 생성 중…';
+    try {
+      var plan = (root.JINDO_DUTY && root.JINDO_DUTY._plan) ? await root.JINDO_DUTY._plan() : [];
+      if (!plan || !plan.length) { showToast('현장업무 지정표를 불러오지 못했습니다. 잠시 뒤 다시 시도해 주세요.'); return; }
+      var hol = (typeof HOLIDAYS_BY_YEAR !== 'undefined' && HOLIDAYS_BY_YEAR[schYear]) || {}, holidays = [];
+      for (var hd = 1; hd <= 31; hd++) if (hol[schMonth + '-' + hd]) holidays.push(hd);
+      var input = { year: schYear, month: schMonth, center: centerLabel(), people: SCH_INSPECTORS.slice(), holidays: holidays, huumu: getHuumuCount(),
+        slots: getSlots().map(function (s) { return Object.assign({}, s); }), data: collectSchData(schMonth) };
+      if (document.fonts) await document.fonts.ready;
+      var sheet = shipSheets(input, plan);
+      sheet.input = input;
+      sheet.ships = sheet.ships.filter(function (sh) { return SHIP_SHEET_SHIPS.indexOf(shipBase(sh.name)) >= 0; });
+      if (!sheet.ships.length) { showToast('이 달 지정표에 ' + SHIP_SHEET_SHIPS.join('·') + ' 시간이 없습니다.'); return; }
+      var mk = function (w, h) { var c = document.createElement('canvas'); c.width = w; c.height = h; return c; };
+      var items = [];
+      for (var i = 0; i < sheet.ships.length; i++) {
+        items.push({ name: sheet.ships[i].name, url: URL.createObjectURL(await png300(renderShip(sheet, sheet.ships[i], mk))) });
+      }
+      var dialog = document.createElement('dialog');
+      dialog.style.cssText = 'margin:auto;width:820px;max-width:96vw;max-height:94vh;border:1px solid #d6dfe8;border-radius:12px;padding:20px;background:#f4f6f8;color:#20344d;';
+      var title = document.createElement('h2'); title.textContent = input.month + '월 선박별 근무표 그림'; title.style.cssText = 'font-size:18px;margin-bottom:6px'; dialog.appendChild(title);
+      var hint = document.createElement('p'); hint.textContent = 'A4 세로 한 장 · 300dpi · 선박마다 한 장 · 왼쪽은 근무 편성표, 오른쪽은 그 배의 시간표'; hint.style.cssText = 'font-size:12px;margin-bottom:14px'; dialog.appendChild(hint);
+      var close = document.createElement('button'); close.className = 'btn btn-surface'; close.textContent = '닫기'; close.style.cssText = 'position:absolute;right:20px;top:16px'; close.onclick = function () { dialog.close(); }; dialog.appendChild(close);
+      var links = [];
+      items.forEach(function (it) {
+        var link = document.createElement('a'); link.className = 'btn btn-dl'; link.href = it.url;
+        link.download = input.year + '년_' + input.month + '월_' + it.name + '_근무편성표_시간표_A4.png';
+        link.textContent = it.name + ' 저장 (PNG)'; link.style.cssText = 'margin-bottom:10px;text-decoration:none'; dialog.appendChild(link); links.push(link);
+        link.addEventListener('click', function (event) { saveOnMobile(event, link); });
+        var img = document.createElement('img'); img.src = it.url; img.alt = it.name + ' 근무표';
+        img.style.cssText = 'display:block;width:100%;height:auto;margin-bottom:18px;box-shadow:0 1px 8px #20344d18;background:#fff'; dialog.appendChild(img);
+      });
+      if (items.length > 1) {
+        var all = document.createElement('button'); all.className = 'btn btn-dl'; all.textContent = '전체 저장 (' + items.length + '장)';
+        all.style.cssText = 'margin:0 8px 12px 0';
+        all.onclick = function () { links.forEach(function (l, i) { setTimeout(function () { l.click(); }, i * 400); }); };
+        dialog.insertBefore(all, dialog.children[3]);
+      }
+      dialog.addEventListener('close', function () { items.forEach(function (it) { URL.revokeObjectURL(it.url); }); dialog.remove(); button.focus(); }, { once: true });
+      document.body.appendChild(dialog); dialog.showModal();
+    } catch (error) { console.error(error); showToast('그림을 생성하지 못했습니다. 다시 시도해 주세요.'); }
+    finally { button.disabled = false; button.textContent = label; }
+  }
+  root.ScheduleImage = { model: model, render: render, png300: png300, shipSheets: shipSheets, renderShip: renderShip };
   root.downloadScheduleImage = downloadScheduleImage;
+  root.downloadShipImages = downloadShipImages;
 })(typeof window !== 'undefined' ? window : globalThis);

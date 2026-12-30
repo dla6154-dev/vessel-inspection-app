@@ -1256,7 +1256,8 @@ return {
       if(CENTER===C.center && el.classList.contains('active') && S.tab==='reg' && !document.hidden && !typing) refresh();
     }, 3*60*1000);
   },
-  _parsePlan: parsePlan, _matchRow: matchRow, _reportHtml: reportHtml, _parseRoster: parseRosterWorkbook, _parseJindo: parseJindoPlan, _groups: planGroups, _defaultReport: defaultReport, _state: S
+  _parsePlan: parsePlan, _matchRow: matchRow, _reportHtml: reportHtml, _parseRoster: parseRosterWorkbook, _parseJindo: parseJindoPlan, _groups: planGroups, _defaultReport: defaultReport, _state: S,
+  _plan: async function(){ if(!S.plan.length) await loadPlan(); return S.plan; }
 };
 }
 
