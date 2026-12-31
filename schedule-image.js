@@ -165,6 +165,22 @@
     window.open(link.href, '_blank');
     showToast('새 창의 그림을 길게 눌러 저장해 주세요.');
   }
+  // Prints the generated images straight from the dialog, without saving a file first.
+  function printImages(urls) {
+    var frame = document.createElement('iframe');
+    frame.style.cssText = 'position:fixed;right:0;bottom:0;width:0;height:0;border:0;visibility:hidden';
+    document.body.appendChild(frame);
+    var doc = frame.contentDocument;
+    doc.open();
+    doc.write('<!DOCTYPE html><html><head><meta charset="utf-8"><title>근무표</title><style>' +
+      '@page{size:A4 portrait;margin:0}html,body{margin:0;padding:0;background:#fff}' +
+      'img{display:block;width:210mm;height:297mm;page-break-after:always;break-after:page}' +
+      'img:last-child{page-break-after:auto;break-after:auto}</style></head><body></body></html>');
+    doc.close();
+    var pending = urls.length;
+    function done() { if (--pending > 0) return; frame.contentWindow.focus(); frame.contentWindow.print(); setTimeout(function () { frame.remove(); }, 60000); }
+    urls.forEach(function (url) { var img = doc.createElement('img'); img.onload = done; img.onerror = done; img.src = url; doc.body.appendChild(img); });
+  }
   async function downloadScheduleImage() {
     var button = document.getElementById('schImageButton');
     if (button.disabled) return;
@@ -181,6 +197,7 @@
       var title = document.createElement('h2'); title.textContent = input.month + '월 근무표 그림'; title.style.cssText = 'font-size:18px;margin-bottom:6px'; dialog.appendChild(title);
       var hint = document.createElement('p'); hint.textContent = 'A4 세로 · 300dpi · 한 장에 2부 · 가운데 절취선' + (urls.length > 1 ? ' / 비고 별지를 함께 저장해 주세요.' : ''); hint.style.cssText = 'font-size:12px;margin-bottom:14px'; dialog.appendChild(hint);
       var close = document.createElement('button'); close.className = 'btn btn-surface'; close.textContent = '닫기'; close.style.cssText = 'position:absolute;right:20px;top:16px'; close.onclick = function () { dialog.close(); }; dialog.appendChild(close);
+      var print = document.createElement('button'); print.className = 'btn btn-dl'; print.textContent = '바로 인쇄'; print.style.cssText = 'margin:0 8px 12px 0'; print.onclick = function () { printImages(urls); }; dialog.appendChild(print);
       urls.forEach(function (url, i) {
         var link = document.createElement('a'); link.className = 'btn btn-dl'; link.href = url;
         link.download = input.year + '년_' + input.month + '월_' + office(input.center) + '_근무표_A4_2부' + (i ? '_비고' + i : '') + '.png';
@@ -269,6 +286,7 @@
     }
     function box(x, y, w, h, fill, lw) { if (fill) { ctx.fillStyle = fill; ctx.fillRect(x, y, w, h); } ctx.strokeStyle = '#000'; ctx.lineWidth = lw || .6; ctx.strokeRect(x, y, w, h); }
     var cw = [26, 24, 52, 52, 52, 52, 52, 43, 43], tw = cw.reduce(function (a, b) { return a + b; }, 0);
+    if (!ship) { var wide = (PW - 2 * X0) / tw; cw = cw.map(function (w) { return w * wide; }); tw = PW - 2 * X0; }   /* 시간표가 없으면 표를 용지 폭에 맞춘다 */
     var cx = [X0]; cw.forEach(function (w, i) { cx.push(cx[i] + w); });
     var titleH = 34, h1 = 16, h2 = 28, yT = 18, yH = yT + titleH, yR = yH + h1 + h2;
     var hn = input.huumu || 2, rowH = Math.min(22, (PH - 18 - 52 - yR) / m.days);
@@ -311,7 +329,8 @@
     [2, 5, 7].forEach(function (i) { ctx.beginPath(); ctx.moveTo(cx[i], yH); ctx.lineTo(cx[i], yEnd); ctx.stroke(); });
     ctx.lineWidth = 1.8; ctx.strokeRect(X0, yT, tw, yEnd - yT);
     ctx.beginPath(); ctx.moveTo(X0, yR); ctx.lineTo(X0 + tw, yR); ctx.lineWidth = 1.2; ctx.stroke();
-    /* 오른쪽: 이 배의 시간표 */
+    /* 오른쪽: 이 배의 시간표 (시간표가 없는 '나머지'는 근무 편성표만) */
+    if (!ship) return canvas;
     var px = X0 + tw + 10, pw = PW - 18 - px, forms = sheet.used, fw = (pw - 36) / Math.max(1, forms.length);
     box(px, yT, pw, titleH, '#fff', 1.6);
     TC(ship.name + '\n출항 전 점검 시간표', px + pw / 2, yT + titleH / 2, 11, '#000', true, pw - 6);
@@ -349,21 +368,22 @@
       var sheet = shipSheets(input, plan);
       sheet.input = input;
       sheet.ships = sheet.ships.filter(function (sh) { return SHIP_SHEET_SHIPS.indexOf(shipBase(sh.name)) >= 0; });
-      if (!sheet.ships.length) { showToast('이 달 지정표에 ' + SHIP_SHEET_SHIPS.join('·') + ' 시간이 없습니다.'); return; }
       var mk = function (w, h) { var c = document.createElement('canvas'); c.width = w; c.height = h; return c; };
       var items = [];
       for (var i = 0; i < sheet.ships.length; i++) {
-        items.push({ name: sheet.ships[i].name, url: URL.createObjectURL(await png300(renderShip(sheet, sheet.ships[i], mk))) });
+        items.push({ name: sheet.ships[i].name, file: '근무편성표_시간표', url: URL.createObjectURL(await png300(renderShip(sheet, sheet.ships[i], mk))) });
       }
+      items.push({ name: '나머지', file: '근무편성표', url: URL.createObjectURL(await png300(renderShip(sheet, null, mk))) });   /* 나머지 선박: 시간표 없이 근무 편성표만 */
       var dialog = document.createElement('dialog');
       dialog.style.cssText = 'margin:auto;width:820px;max-width:96vw;max-height:94vh;border:1px solid #d6dfe8;border-radius:12px;padding:20px;background:#f4f6f8;color:#20344d;';
-      var title = document.createElement('h2'); title.textContent = input.month + '월 선박별 근무표 그림'; title.style.cssText = 'font-size:18px;margin-bottom:6px'; dialog.appendChild(title);
-      var hint = document.createElement('p'); hint.textContent = 'A4 세로 한 장 · 300dpi · 선박마다 한 장 · 왼쪽은 근무 편성표, 오른쪽은 그 배의 시간표'; hint.style.cssText = 'font-size:12px;margin-bottom:14px'; dialog.appendChild(hint);
+      var title = document.createElement('h2'); title.textContent = input.month + '월 선박별 근무표'; title.style.cssText = 'font-size:18px;margin-bottom:6px'; dialog.appendChild(title);
+      var hint = document.createElement('p'); hint.textContent = 'A4 세로 한 장 · 300dpi · 가사페리와 해진고속카페리는 근무 편성표 + 그 배의 시간표, 나머지는 근무 편성표만'; hint.style.cssText = 'font-size:12px;margin-bottom:14px'; dialog.appendChild(hint);
       var close = document.createElement('button'); close.className = 'btn btn-surface'; close.textContent = '닫기'; close.style.cssText = 'position:absolute;right:20px;top:16px'; close.onclick = function () { dialog.close(); }; dialog.appendChild(close);
+      var print = document.createElement('button'); print.className = 'btn btn-dl'; print.textContent = '전체 바로 인쇄 (' + items.length + '장)'; print.style.cssText = 'margin:0 8px 12px 0'; print.onclick = function () { printImages(items.map(function (it) { return it.url; })); }; dialog.appendChild(print);
       var links = [];
       items.forEach(function (it) {
         var link = document.createElement('a'); link.className = 'btn btn-dl'; link.href = it.url;
-        link.download = input.year + '년_' + input.month + '월_' + it.name + '_근무편성표_시간표_A4.png';
+        link.download = input.year + '년_' + input.month + '월_' + it.name + '_' + it.file + '_A4.png';
         link.textContent = it.name + ' 저장 (PNG)'; link.style.cssText = 'margin-bottom:10px;text-decoration:none'; dialog.appendChild(link); links.push(link);
         link.addEventListener('click', function (event) { saveOnMobile(event, link); });
         var img = document.createElement('img'); img.src = it.url; img.alt = it.name + ' 근무표';
@@ -373,7 +393,7 @@
         var all = document.createElement('button'); all.className = 'btn btn-dl'; all.textContent = '전체 저장 (' + items.length + '장)';
         all.style.cssText = 'margin:0 8px 12px 0';
         all.onclick = function () { links.forEach(function (l, i) { setTimeout(function () { l.click(); }, i * 400); }); };
-        dialog.insertBefore(all, dialog.children[3]);
+        dialog.insertBefore(all, dialog.children[4]);
       }
       dialog.addEventListener('close', function () { items.forEach(function (it) { URL.revokeObjectURL(it.url); }); dialog.remove(); button.focus(); }, { once: true });
       document.body.appendChild(dialog); dialog.showModal();

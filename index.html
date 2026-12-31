@@ -589,8 +589,7 @@ td.cell-trip .sch-worker-sel{color:#1d4ed8;font-weight:700;background:transparen
       <button class="btn btn-surface" onclick="openSchLeaveSurveyModal()" title="휴무표 조사 열기"><span class="btn-icon">&#128197;</span><span>휴무표 조사</span></button>
       <button class="btn btn-surface" id="schAutoFillButton" onclick="autoFillSchedule()" title="휴무를 뺀 나머지 근무 칸을 자동으로 채웁니다" hidden><span class="btn-icon">&#9881;</span><span>근무 자동 채우기</span></button>
       <button class="btn btn-dl" onclick="downloadScheduleExcel()">&#128229; 엑셀 다운로드</button>
-      <button class="btn btn-dl" id="schImageButton" onclick="downloadScheduleImage()">&#128444; 그림추출</button>
-      <button class="btn btn-dl" id="schShipImageButton" onclick="downloadShipImages()" title="선박마다 근무 달력과 그 배의 시간표(어떤 근무가 점검하는지)를 A4 세로 한 장 그림으로 만듭니다" hidden>&#9973; 선박별 그림</button>
+      <button class="btn btn-dl" id="schShipImageButton" onclick="downloadShipImages()" title="가사페리·해진고속카페리는 근무 편성표와 그 배의 시간표를, 나머지는 근무 편성표만 A4 세로 한 장으로 만듭니다" hidden>&#9973; 선박별 그림</button>
     </div>
     <div class="sch-panel">
       <div class="sch-panel-head">
@@ -4142,7 +4141,7 @@ buildSchTabs();
 loadHolidays(SCH_YEAR); /* API에서 당해연도 공휴일 로드 */
 loadSchMonthFromCloud(schMonth);
 </script>
-<script src="schedule-image.js?v=20261231-6"></script>
+<script src="schedule-image.js?v=20261231-8"></script>
 <script src="mokpo.js?v=20261231-1"></script>
 </body>
 </html>
